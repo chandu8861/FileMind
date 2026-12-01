@@ -1,0 +1,59 @@
+[package]
+name = "filemind-ml"
+version = "0.1.0"
+edition = "2021"
+description = "Edge ML engine with ONNX Runtime for embeddings, deduplication, clustering, classification, and summarization"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/filemind/filemind"
+readme = "../../README.md"
+keywords = ["ml", "onnx", "embeddings", "clustering", "deduplication", "classification", "summarization"]
+categories = ["science", "machine-learning", "ai"]
+
+[features]
+default = ["lite"]
+integration-tests = []
+ort-runtime = ["ort"]
+lite = ["model2vec-rs"]
+build-embedded = []
+directml = ["ort/directml"]
+cuda = ["ort/cuda"]
+
+[dependencies]
+filemind-core = { path = "../filemind-core" }
+filemind-store = { path = "../filemind-store" }
+filemind-extract = { path = "../filemind-extract" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tokenizers = { workspace = true }
+ndarray = { workspace = true }
+hdbscan = { workspace = true }
+xxhash-rust = { workspace = true }
+tokio = { workspace = true }
+rayon = { workspace = true }
+dirs = { workspace = true }
+blake3 = { workspace = true }
+rand = { workspace = true }
+num_cpus = { workspace = true }
+sha2 = { workspace = true }
+async-trait = "0.1"
+ort = { workspace = true, optional = true }
+model2vec-rs = { version = "0.2", optional = true }
+hex = "0.4"
+candle-core = { version = "0.6", optional = true }
+
+[build-dependencies]
+sha2 = { workspace = true }
+hex = "0.4"
+
+[dev-dependencies]
+tempfile = "3.8"
+criterion = "0.5"
+insta = { version = "1.0", features = ["json"] }
+
+[[bench]]
+name = "ml_benchmarks"
+harness = false

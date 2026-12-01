@@ -1,0 +1,34 @@
+[package]
+name = "filemind-scanner"
+version = "0.1.0"
+edition = "2021"
+description = "Parallel filesystem scanner with ignore rules and instant disk analytics"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/filemind/filemind"
+readme = "../../README.md"
+keywords = ["filesystem", "scanner", "disk-analytics", "ignore-rules"]
+categories = ["filesystem", "command-line-utilities", "async"]
+
+[dependencies]
+filemind-core = { path = "../filemind-core" }
+filemind-store = { path = "../filemind-store" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+ignore = { workspace = true }
+walkdir = { workspace = true }
+rayon = { workspace = true }
+tokio = { workspace = true }
+crossbeam-channel = { workspace = true }
+notify = { workspace = true }
+notify-debouncer-mini = { workspace = true }
+blake3 = { workspace = true }
+sysinfo = { workspace = true }
+num_cpus = { workspace = true }
+rusqlite = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

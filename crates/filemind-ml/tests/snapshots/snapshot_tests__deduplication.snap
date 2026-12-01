@@ -1,0 +1,27 @@
+---
+source: crates/filemind-ml/tests/snapshot_tests.rs
+expression: snapshot_data
+---
+[
+  {
+    "duplicate_of": null,
+    "id": "chunk-1",
+    "similarity": 1.0,
+    "stage": "Exact",
+    "text": "Duplicate content"
+  },
+  {
+    "duplicate_of": 0,
+    "id": "chunk-2",
+    "similarity": 1.0,
+    "stage": "Exact",
+    "text": "Duplicate content"
+  },
+  {
+    "duplicate_of": null,
+    "id": "chunk-3",
+    "similarity": 1.0,
+    "stage": "Exact",
+    "text": "Unique content"
+  }
+]

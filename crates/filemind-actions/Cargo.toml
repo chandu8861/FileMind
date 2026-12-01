@@ -1,0 +1,29 @@
+[package]
+name = "filemind-actions"
+version = "0.1.0"
+edition = "2021"
+description = "Safe ActionPlan queue, Dry-Run diff engine, shortcut mode, OS trash, atomic rollback"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/filemind/filemind"
+readme = "../../README.md"
+keywords = ["actions", "file-operations", "dry-run", "trash", "rollback", "automation"]
+categories = ["filesystem", "command-line-utilities", "system-tools"]
+
+[dependencies]
+filemind-core = { path = "../filemind-core" }
+filemind-store = { path = "../filemind-store" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+trash = { workspace = true }
+blake3 = { workspace = true }
+tokio = { workspace = true }
+rayon = { workspace = true }
+regex = "1.10"
+dirs = { workspace = true }
+uuid = { workspace = true }
+tempfile = { workspace = true }
+opener = "0.6"

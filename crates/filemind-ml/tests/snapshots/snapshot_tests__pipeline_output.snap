@@ -1,0 +1,119 @@
+---
+source: crates/filemind-ml/tests/snapshot_tests.rs
+expression: snapshot_data
+---
+[
+  {
+    "category": "Code",
+    "category_confidence": 0.800000011920929,
+    "class_name": null,
+    "cluster_id": null,
+    "dedup_info": {
+      "duplicate_of": null,
+      "similarity": 1.0,
+      "stage": "Exact"
+    },
+    "function_name": "main",
+    "id": "chunk-1",
+    "keywords": [
+      "main",
+      "println"
+    ],
+    "language": "rust",
+    "summary": "fn main() { println!(\"Hello, world!\"); }"
+  },
+  {
+    "category": "Code",
+    "category_confidence": 0.800000011920929,
+    "class_name": null,
+    "cluster_id": null,
+    "dedup_info": {
+      "duplicate_of": 0,
+      "similarity": 1.000000238418579,
+      "stage": "CrossFormat"
+    },
+    "function_name": null,
+    "id": "chunk-2",
+    "keywords": [
+      "config",
+      "host",
+      "port",
+      "pub",
+      "string",
+      "struct",
+      "u16"
+    ],
+    "language": "rust",
+    "summary": "struct Config { pub port: u16, pub host: String }"
+  },
+  {
+    "category": "Code",
+    "category_confidence": 0.800000011920929,
+    "class_name": null,
+    "cluster_id": null,
+    "dedup_info": {
+      "duplicate_of": null,
+      "similarity": 1.0,
+      "stage": "Exact"
+    },
+    "function_name": "hello_world",
+    "id": "chunk-3",
+    "keywords": [
+      "def",
+      "hello_world",
+      "print('hello",
+      "world"
+    ],
+    "language": "python",
+    "summary": "def hello_world():\n    print('Hello, world!')"
+  },
+  {
+    "category": "Code",
+    "category_confidence": 0.800000011920929,
+    "class_name": "Config",
+    "cluster_id": null,
+    "dedup_info": {
+      "duplicate_of": 0,
+      "similarity": 1.000000238418579,
+      "stage": "CrossFormat"
+    },
+    "function_name": null,
+    "id": "chunk-4",
+    "keywords": [
+      "class",
+      "config",
+      "def",
+      "host",
+      "init__(self",
+      "int",
+      "port",
+      "self.host",
+      "self.port",
+      "str"
+    ],
+    "language": "python",
+    "summary": "class Config:\n    def __init__(self, port: int, host: str):\n        self.port = port\n        self.host = host"
+  },
+  {
+    "category": "Documents",
+    "category_confidence": 0.45000001788139343,
+    "class_name": null,
+    "cluster_id": null,
+    "dedup_info": {
+      "duplicate_of": 0,
+      "similarity": 1.0000001192092896,
+      "stage": "CrossFormat"
+    },
+    "function_name": null,
+    "id": "chunk-5",
+    "keywords": [
+      "content",
+      "document",
+      "plain",
+      "some",
+      "text"
+    ],
+    "language": null,
+    "summary": "This is a plain text document with some content."
+  }
+]

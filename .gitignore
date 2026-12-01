@@ -1,0 +1,6 @@
+node_modules
+target
+filemind-portable
+playwright-report
+test-results
+*.snap.new

@@ -1,0 +1,29 @@
+[package]
+name = "filemind-benchmarks"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+filemind-core = { path = "../crates/filemind-core" }
+filemind-store = { path = "../crates/filemind-store" }
+filemind-extract = { path = "../crates/filemind-extract" }
+filemind-scanner = { path = "../crates/filemind-scanner" }
+filemind-ml = { path = "../crates/filemind-ml", default-features = false, features = ["integration-tests"] }
+filemind-actions = { path = "../crates/filemind-actions" }
+anyhow = "1.0"
+criterion = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
+tempfile = "3.0"
+uuid = { version = "1.0", features = ["serde", "v4", "v7"] }
+walkdir = "2.5"
+ignore = "0.4"
+rayon = "1.10"
+blake3 = "1.5"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+ndarray = "0.16"
+hdbscan = "0.4"
+rand = "0.8"
+sysinfo = "0.30"

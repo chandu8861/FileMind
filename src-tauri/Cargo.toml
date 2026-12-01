@@ -1,0 +1,41 @@
+[package]
+name = "filemind"
+version = "0.1.0"
+edition = "2021"
+description = "FileMind - Offline ML-powered desktop file manager"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/filemind/filemind"
+readme = "../README.md"
+keywords = ["file-manager", "ml", "search", "offline", "desktop", "tauri"]
+categories = ["filesystem", "gui", "machine-learning", "desktop-environment"]
+
+[package.metadata.tauri]
+windows = { icon = "icons/icon.ico" }
+
+[package.metadata.tauri-winres]
+icon = "icons/icon.ico"
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+tauri-plugin-dialog = "2.0"
+tauri-plugin-shell = "2.0"
+tauri-plugin-opener = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+anyhow = "1.0"
+tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { workspace = true }
+sysinfo = { workspace = true }
+chrono = { workspace = true }
+filemind-core = { path = "../crates/filemind-core" }
+filemind-store = { path = "../crates/filemind-store" }
+filemind-scanner = { path = "../crates/filemind-scanner" }
+filemind-extract = { path = "../crates/filemind-extract" }
+filemind-ml = { path = "../crates/filemind-ml", features = ["ort-runtime"] }
+filemind-actions = { path = "../crates/filemind-actions" }
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }

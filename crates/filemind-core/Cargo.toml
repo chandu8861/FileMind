@@ -1,0 +1,23 @@
+[package]
+name = "filemind-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core types, config, and error handling for FileMind"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/filemind/filemind"
+readme = "../../README.md"
+keywords = ["file-management", "ml", "search", "sqlite", "fts5"]
+categories = ["data-structures", "database", "filesystem"]
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+blake3 = { workspace = true }
+dirs = { workspace = true }
+rusqlite = { workspace = true }

@@ -1,0 +1,66 @@
+---
+source: crates/filemind-ml/tests/snapshot_tests.rs
+expression: snapshot_data
+---
+[
+  {
+    "cluster_id": 1,
+    "embedding": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "index": 0
+  },
+  {
+    "cluster_id": 1,
+    "embedding": [
+      0.8999999761581421,
+      0.10000000149011612,
+      0.0,
+      0.0
+    ],
+    "index": 1
+  },
+  {
+    "cluster_id": 1,
+    "embedding": [
+      0.800000011920929,
+      0.20000000298023224,
+      0.0,
+      0.0
+    ],
+    "index": 2
+  },
+  {
+    "cluster_id": 0,
+    "embedding": [
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    "index": 3
+  },
+  {
+    "cluster_id": 0,
+    "embedding": [
+      0.10000000149011612,
+      0.8999999761581421,
+      0.0,
+      0.0
+    ],
+    "index": 4
+  },
+  {
+    "cluster_id": 2,
+    "embedding": [
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    "index": 5
+  }
+]
