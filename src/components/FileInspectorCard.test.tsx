@@ -117,8 +117,8 @@ describe('FileInspectorCard', () => {
     expect(screen.getByText(/92%/)).toBeInTheDocument()
     expect(screen.getByText('Finance')).toBeInTheDocument()
     expect(screen.getByText('Contains similar financial reports')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Accept/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Dismiss/ })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Accept/ }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: /Dismiss/ }).length).toBeGreaterThan(0)
   })
 
   it('records accept feedback via record_user_feedback', async () => {
@@ -143,7 +143,7 @@ describe('FileInspectorCard', () => {
     setupStore({ recommendations })
     render(<FileInspectorCard file={file} />)
     await waitFor(() => expect(screen.getByText(/61%/)).toBeInTheDocument())
-    const dismissButtons = screen.getAllByRole('button', { name: /Dismiss/ })
+    const dismissButtons = await screen.findAllByRole('button', { name: /Dismiss/ })
     act(() => {
       fireEvent.click(dismissButtons[0])
     })

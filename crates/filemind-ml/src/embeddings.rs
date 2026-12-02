@@ -642,7 +642,9 @@ impl OrtEmbedder {
         // BERT-family ONNX graphs (bge-small, MiniLM) take token_type_ids as a
         // third input; supply an all-zero segment tensor of shape [batch, seq].
         let token_type_ids_tensor = Tensor::from_array((shape, vec![0i64; batch_size * seq_len]))
-            .map_err(|e| FileMindError::ml(format!("Failed to create token_type_ids tensor: {}", e)))?;
+            .map_err(|e| {
+            FileMindError::ml(format!("Failed to create token_type_ids tensor: {}", e))
+        })?;
         let outputs = session
             .run(vec![
                 ("input_ids", input_ids_tensor),

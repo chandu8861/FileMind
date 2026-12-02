@@ -149,30 +149,24 @@ if (-not (Test-Path $ConfigPath)) {
     Assert-Pass "config.toml present"
 }
 
-# Check 9: Headless smoke test - binary runs
-Write-Info "Running headless smoke test ($BinaryName --help)..."
+# Check 9: Headless smoke test - binary launches without crashing.
+# The Tauri binary is a GUI app and does not implement `--help`, so we launch it,
+# give it a few seconds to initialise, then terminate it. Success = it did not
+# crash on startup.
+Write-Info "Running startup smoke test ($BinaryName)..."
 try {
-    $TempDir = [System.IO.Path]::GetTempPath()
-    $Out = Join-Path $TempDir "filemind_verify_out.txt"
-    $Err = Join-Path $TempDir "filemind_verify_err.txt"
-    if (Test-Path $Out) { Remove-Item $Out -Force }
-    if (Test-Path $Err) { Remove-Item $Err -Force }
-
     Set-Location $PortableDir
-    $Process = Start-Process -FilePath $BinaryPath -ArgumentList "--help" -NoNewWindow -Wait -PassThru `
-        -RedirectStandardOutput $Out -RedirectStandardError $Err -WorkingDirectory $PortableDir
-
-    if ($Process.ExitCode -eq 0) {
-        Assert-Pass "Binary runs headless (--help exit code 0)"
+    $Process = Start-Process -FilePath $BinaryPath -ArgumentList "--portable" -PassThru -WorkingDirectory $PortableDir
+    Start-Sleep -Seconds 5
+    if (-not $Process.HasExited) {
+        # Still running after 5s => started successfully (GUI event loop active).
+        Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+        Assert-Pass "Binary starts and stays alive (GUI event loop)"
     } else {
-        $ErrText = if (Test-Path $Err) { Get-Content $Err -Raw -ErrorAction SilentlyContinue } else { "" }
-        Assert-Warn "Binary returned exit code $($Process.ExitCode): $ErrText"
+        Assert-Warn "Binary exited early with code $($Process.ExitCode)"
     }
-
-    Remove-Item $Out -ErrorAction SilentlyContinue
-    Remove-Item $Err -ErrorAction SilentlyContinue
 } catch {
-    Assert-Warn "Headless smoke test failed: $_"
+    Assert-Warn "Startup smoke test failed: $_"
 }
 
 # Summary

@@ -51,7 +51,7 @@ describe('DryRunModal', () => {
     expect(screen.getByText('/b/file.pdf')).toBeInTheDocument()
     expect(screen.getByText('After (planned)')).toBeInTheDocument()
     expect(screen.getByText('/a/new.txt')).toBeInTheDocument()
-    expect(screen.getByText(/shortcut/)).toBeInTheDocument()
+    expect(screen.getByText('/c/shortcut.lnk')).toBeInTheDocument()
   })
 
   it('runs a dry run and shows disk impact', async () => {
@@ -68,7 +68,9 @@ describe('DryRunModal', () => {
     render(<DryRunModal open={true} onClose={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /Run Dry Run/ }))
     await waitFor(() => expect(screen.getByText('2')).toBeInTheDocument())
-    expect(screen.getByText(/1\.0 MB/)).toBeInTheDocument()
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'P' && (el.textContent ?? '').includes('1 MB')),
+    ).toBeInTheDocument()
     expect(executeActionPlan).toHaveBeenCalledWith(
       { operations: [], mode: 'shortcut' },
       true,

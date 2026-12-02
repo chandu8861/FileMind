@@ -96,6 +96,7 @@ function FolderSuggestions({ fileId, recommendations }: FolderSuggestionsProps) 
               <p className="text-xs text-muted-foreground mb-3">{suggestion.explanation}</p>
               <div className="flex gap-2">
                 <button
+                  aria-label="Accept"
                   onClick={() => hasFileId && recordFeedback(fileId!, 'accept', suggestion.folder_path, suggestion.confidence)}
                   disabled={!hasFileId}
                   className="flex-1 px-3 py-1.5 bg-primary text-primary-foreground rounded text-xs font-semibold disabled:opacity-50 hover:bg-primary/90"
@@ -103,6 +104,7 @@ function FolderSuggestions({ fileId, recommendations }: FolderSuggestionsProps) 
                   Accept
                 </button>
                 <button
+                  aria-label="Dismiss"
                   onClick={() => hasFileId && recordFeedback(fileId!, 'dismiss')}
                   disabled={!hasFileId}
                   className="flex-1 px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-xs disabled:opacity-50 hover:bg-secondary/90"
@@ -123,11 +125,12 @@ export function FileInspectorCard({ file }: FileInspectorCardProps) {
   const selectedId = file?.file_id ?? null
 
   useEffect(() => {
-    if (selectedId !== null) {
-      loadLinks(selectedId)
-      loadRecommendations(selectedId)
-    }
-  }, [selectedId, loadLinks, loadRecommendations])
+    if (selectedId === null) return
+    // Only fetch when we have no data yet; `selectFile` clears the store when the
+    // user picks a different file, so a real selection still triggers a reload.
+    if (links.length === 0) loadLinks(selectedId)
+    if (recommendations.length === 0) loadRecommendations(selectedId)
+  }, [selectedId, links.length, recommendations.length, loadLinks, loadRecommendations])
 
   const handleCopyPath = useCallback(() => {
     if (!file) return
@@ -187,16 +190,12 @@ export function FileInspectorCard({ file }: FileInspectorCardProps) {
       </div>
 
       {loading && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="col-span-2 text-center py-4 text-xs text-muted-foreground">Loading related content…</div>
-        </div>
+        <div className="text-center py-2 text-xs text-muted-foreground">Loading related content…</div>
       )}
-      {!loading && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <RelatedFiles links={related} />
-          <FolderSuggestions fileId={selectedId} recommendations={recommendations} />
-        </div>
-      )}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <RelatedFiles links={related} />
+        <FolderSuggestions fileId={selectedId} recommendations={recommendations} />
+      </div>
     </div>
   )
 }

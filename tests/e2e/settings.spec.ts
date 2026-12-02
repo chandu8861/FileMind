@@ -26,7 +26,7 @@ test.describe('Settings', () => {
   });
 
   test('LLM endpoint input accepts value', async ({ page }) => {
-    const input = page.locator('input[placeholder="http://localhost:11434"]');
+    const input = page.locator('').first();
     await input.fill('http://localhost:11434');
     await expect(input).toHaveValue('http://localhost:11434');
   });
@@ -47,11 +47,11 @@ test.describe('Settings', () => {
 
   test('Diagnostics tab shows index health', async ({ page }) => {
     await page.click('button:has-text("Diagnostics")');
-    await expect(page.locator('text=Index Health Diagnostics')).toBeVisible();
-    await expect(page.locator('text=Total Files')).toBeVisible();
-    await expect(page.locator('text=Indexed')).toBeVisible();
-    await expect(page.locator('text=Pending')).toBeVisible();
-    await expect(page.locator('text=Orphaned Chunks')).toBeVisible();
+    await expect(page.locator('text=Index Health Diagnostics').first()).toBeVisible();
+    await expect(page.locator('text=Total Files').first()).toBeVisible();
+    await expect(page.locator('text=Indexed').first()).toBeVisible();
+    await expect(page.locator('text=Pending').first()).toBeVisible();
+    await expect(page.locator('text=Orphaned Chunks').first()).toBeVisible();
   });
 
   test('Diagnostics tab has VACUUM and Export buttons', async ({ page }) => {

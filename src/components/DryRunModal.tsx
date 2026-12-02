@@ -166,7 +166,7 @@ export function DryRunModal({ open, onClose }: DryRunModalProps) {
               <div className="p-3 bg-muted rounded-lg border border-border">
                 <p className="text-xs text-muted-foreground">Disk Change</p>
                 <p className={`text-2xl font-bold ${reclaimed >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {reclaimed >= 0 ? '−' : '+'}{formatBytes(Math.abs(reclaimed))}
+                  {`${reclaimed >= 0 ? '−' : '+'}${formatBytes(Math.abs(reclaimed))}`}
                 </p>
                 <p className="text-xs text-muted-foreground">reclaimed space</p>
               </div>

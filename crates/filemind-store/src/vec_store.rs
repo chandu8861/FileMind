@@ -1,12 +1,11 @@
 //! sqlite-vec integration for vector search.
 //!
-//! Retrieval is a two-stage pipeline (NOT HNSW):
-//!   1. Coarse stage: a quantized SIMD scan over binary vectors in `chunks_vec`
-//!      (`vec0`, Hamming distance) for fast candidate generation.
-//!   2. Rerank stage: exact float32 cosine similarity over `chunks.vector_f32`.
-//! When the `vec0` extension is not loaded the coarse stage is skipped and the
-//! rerank stage performs an exact float32 scan over `chunks` (graceful
-//! degradation with identical results).
+//! Retrieval is a two-stage pipeline (NOT HNSW). The coarse stage is a
+//! quantized SIMD scan over binary vectors in `chunks_vec` (`vec0`, Hamming
+//! distance) for fast candidate generation. The rerank stage is exact float32
+//! cosine similarity over `chunks.vector_f32`. When the `vec0` extension is not
+//! loaded the coarse stage is skipped and the rerank stage performs an exact
+//! float32 scan over `chunks` (graceful degradation with identical results).
 //!
 //! [`hybrid_search`] fuses the BM25 ranking over `chunks_fts` with the vector
 //! ranking via Reciprocal Rank Fusion (RRF) and returns exact chunk ids/snippets.

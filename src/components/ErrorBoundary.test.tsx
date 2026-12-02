@@ -37,22 +37,31 @@ describe('ErrorBoundary', () => {
   })
 
   it('resets and re-renders children after reset', () => {
+    // The child throws while `broken` is true (so React's render retry still
+    // throws and the fallback appears). The reset button clears `broken` and
+    // resets the boundary, allowing children to render.
+    let broken = true
+    function Conditional() {
+      if (broken) throw new Error('kaboom')
+      return <span data-testid="children">recovered content</span>
+    }
     render(
       <ErrorBoundary
         fallback={({ error, reset }) => (
           <div data-testid="fallback">
             <span data-testid="error-message">{error.message}</span>
-            <button data-testid="reset" onClick={reset}>
+            <button data-testid="reset" onClick={() => { broken = false; reset() }}>
               Restore workspace
             </button>
           </div>
         )}
       >
-        <Boom message="kaboom" />
+        <Conditional />
       </ErrorBoundary>,
     )
     expect(screen.getByTestId('error-message')).toHaveTextContent('kaboom')
     fireEvent.click(screen.getByTestId('reset'))
     expect(screen.queryByTestId('fallback')).not.toBeInTheDocument()
+    expect(screen.getByTestId('children')).toHaveTextContent('recovered content')
   })
 })
