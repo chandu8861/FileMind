@@ -34,9 +34,9 @@ test.describe('Other Views', () => {
     await expect(page.locator('button:has-text("Refresh")')).toBeVisible();
   });
 
-  test('Smart Import view shows coming soon', async ({ page }) => {
+  test('Smart Import view loads', async ({ page }) => {
     await page.click('text=Smart Import');
     await expect(page.locator('text=Smart Import')).toBeVisible();
-    await expect(page.locator('text=Coming soon')).toBeVisible();
+    await expect(page.locator('text=Smart Import Dropzone')).toBeVisible();
   });
 });

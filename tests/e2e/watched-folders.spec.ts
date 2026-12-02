@@ -10,7 +10,8 @@ test.describe('Watched Folders', () => {
     await page.click('button:has-text("Add Folder")');
     await page.fill('input[placeholder*="Documents"]', 'C:\\TestFolder');
     await page.fill('input[placeholder="My Documents"]', 'Test Label');
-    await page.click('button:has-text("Add Folder")');
+    // Click the submit button in the dialog (last "Add Folder" button)
+    await page.locator('button:has-text("Add Folder")').last().click();
     await expect(page.locator('text=Test Label')).toBeVisible();
     await expect(page.locator('text=C:\\\\TestFolder')).toBeVisible();
   });
@@ -25,7 +26,7 @@ test.describe('Watched Folders', () => {
     await page.click('button:has-text("Add Folder")');
     await page.fill('input[placeholder*="Documents"]', 'C:\\TestFolder');
     await page.fill('input[placeholder="My Documents"]', 'Test Label');
-    await page.click('button:has-text("Add Folder")');
+    await page.locator('button:has-text("Add Folder")').last().click();
     
     await expect(page.locator('text=Test Label')).toBeVisible();
     

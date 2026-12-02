@@ -12,6 +12,15 @@ import type {
   MlPipelineStatus,
   MlReindexResult,
   UpdateSettingsRequest,
+  IndexHealthReport,
+  IndexProgressSummary,
+  FileIndexState,
+  SemanticLink,
+  FolderRecommendation,
+  UserFeedback,
+  ActionOperation,
+  ActionPlanRequest,
+  DryRunResponse,
 } from '../types/tauri';
 
 // Watched Folders Store
@@ -433,4 +442,191 @@ export const useTriageStore = create<TriageState>((set, _get) => ({
       throw e;
     }
   },
+}));
+
+// ----- Index Health & Diagnostics Store -----
+
+interface DiagnosticsState {
+  health: IndexHealthReport | null;
+  progress: IndexProgressSummary | null;
+  filesToResume: FileIndexState[];
+  loading: boolean;
+  error: string | null;
+  optimizeResult: 'idle' | 'ok' | 'error' | null;
+  exportResult: 'idle' | 'ok' | 'error' | null;
+  bundle: string | null;
+  fetch: () => Promise<void>;
+  optimize: () => Promise<void>;
+  exportBundle: () => Promise<void>;
+}
+
+export const useDiagnosticsStore = create<DiagnosticsState>((set, _get) => ({
+  health: null,
+  progress: null,
+  filesToResume: [],
+  loading: false,
+  error: null,
+  optimizeResult: null,
+  exportResult: null,
+  bundle: null,
+
+  fetch: async () => {
+    set({ loading: true, error: null });
+    try {
+      const { getIndexHealth, getIndexProgress, getFilesToResume } = await import('../hooks/useTauriApi');
+      const [health, progress, filesToResume] = await Promise.all([
+        getIndexHealth(),
+        getIndexProgress(),
+        getFilesToResume(),
+      ]);
+      set({ health, progress, filesToResume, loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false });
+    }
+  },
+
+  optimize: async () => {
+    set({ optimizeResult: null });
+    try {
+      const { optimizeDatabase } = await import('../hooks/useTauriApi');
+      await optimizeDatabase();
+      set({ optimizeResult: 'ok' });
+      await _get().fetch();
+    } catch (e) {
+      set({ optimizeResult: 'error', error: String(e) });
+    }
+  },
+
+  exportBundle: async () => {
+    set({ exportResult: null, bundle: null });
+    try {
+      const { exportDiagnosticBundle } = await import('../hooks/useTauriApi');
+      const bundle = await exportDiagnosticBundle();
+      set({ bundle, exportResult: 'ok' });
+    } catch (e) {
+      set({ exportResult: 'error', error: String(e) });
+    }
+  },
+}));
+
+// ----- File Inspector / Semantic Links Store -----
+
+interface FileInspectorState {
+  selectedFile: SearchResult | null;
+  links: SemanticLink[];
+  recommendations: FolderRecommendation[];
+  feedback: Map<number, { action: 'accept' | 'dismiss'; folderPath?: string; confidence?: number }>;
+  loading: boolean;
+  error: string | null;
+  selectFile: (file: SearchResult | null) => void;
+  loadLinks: (fileId: number) => Promise<void>;
+  loadRecommendations: (fileId: number) => Promise<void>;
+  recordFeedback: (fileId: number, action: 'accept' | 'dismiss', folderPath?: string, confidence?: number) => Promise<void>;
+  clearSelection: () => void;
+}
+
+export const useFileInspectorStore = create<FileInspectorState>((set, _get) => ({
+  selectedFile: null,
+  links: [],
+  recommendations: [],
+  feedback: new Map(),
+  loading: false,
+  error: null,
+
+  selectFile: (file) => set({ selectedFile: file, links: [], recommendations: [], error: null }),
+
+  loadLinks: async (fileId) => {
+    set({ loading: true, error: null });
+    try {
+      const { getSemanticLinksForFile } = await import('../hooks/useTauriApi');
+      const links = await getSemanticLinksForFile(fileId);
+      set({ links, loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false, links: [] });
+    }
+  },
+
+  loadRecommendations: async (fileId) => {
+    set({ loading: true, error: null });
+    try {
+      const { getFolderRecommendations } = await import('../hooks/useTauriApi');
+      const recommendations = await getFolderRecommendations(fileId);
+      set({ recommendations: recommendations.slice(0, 3), loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false, recommendations: [] });
+    }
+  },
+
+  recordFeedback: async (fileId, action, folderPath, confidence) => {
+    try {
+      const { recordUserFeedback } = await import('../hooks/useTauriApi');
+      const feedback: UserFeedback = { file_id: fileId, action, folder_path: folderPath, confidence };
+      await recordUserFeedback(feedback)
+      set(state => {
+        const next = new Map(state.feedback)
+        next.set(fileId, { action, folderPath, confidence })
+        return { feedback: next }
+      })
+    } catch (e) {
+      set({ error: String(e) })
+      throw e
+    }
+  },
+
+  clearSelection: () => set({ selectedFile: null, links: [], recommendations: [], feedback: new Map() }),
+}));
+
+// ----- Dry Run / Action Plan Store -----
+
+interface DryRunState {
+  mode: 'shortcut' | 'move';
+  plan: ActionPlanRequest | null;
+  dryRun: DryRunResponse | null;
+  executing: boolean;
+  error: string | null;
+  setMode: (mode: 'shortcut' | 'move') => void;
+  setPlan: (operations: ActionOperation[]) => void;
+  runDryRun: () => Promise<void>;
+  executePlan: () => Promise<void>;
+  reset: () => void;
+}
+
+export const useDryRunStore = create<DryRunState>((set, _get) => ({
+  mode: 'shortcut',
+  plan: null,
+  dryRun: null,
+  executing: false,
+  error: null,
+
+  setMode: (mode) => set({ mode }),
+
+  setPlan: (operations) => set({ plan: { operations, mode: _get().mode }, dryRun: null, error: null }),
+
+  runDryRun: async () => {
+    const { plan } = _get();
+    if (!plan) return;
+    set({ executing: true, error: null });
+    try {
+      const { executeActionPlan } = await import('../hooks/useTauriApi');
+      const dryRun = await executeActionPlan(plan, true);
+      set({ dryRun, executing: false });
+    } catch (e) {
+      set({ error: String(e), executing: false, dryRun: null });
+    }
+  },
+
+  executePlan: async () => {
+    const { plan } = _get();
+    if (!plan) return;
+    set({ executing: true, error: null });
+    try {
+      const { executeActionPlan } = await import('../hooks/useTauriApi');
+      await executeActionPlan(plan, false);
+      set({ executing: false });
+    } catch (e) {
+      set({ error: String(e), executing: false });
+    }
+  },
+
+  reset: () => set({ mode: 'shortcut', plan: null, dryRun: null, executing: false, error: null }),
 }));

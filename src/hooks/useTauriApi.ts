@@ -19,6 +19,12 @@ import type {
   TriageFolder,
   TriageSuggestion,
   TriageAction,
+  IndexHealthReport,
+  IndexProgressSummary,
+  FileIndexState,
+  SemanticLink,
+  UserFeedback,
+  UserFeedbackResult,
 } from '../types/tauri';
 
 // Watched Folders
@@ -121,4 +127,35 @@ export async function getTriageSuggestions(folderPath: string): Promise<TriageSu
 
 export async function executeTriagePlan(actions: TriageAction[]): Promise<void> {
   return invoke('execute_triage_plan', { actions });
+}
+
+// Index Health & Diagnostics
+export async function getIndexHealth(): Promise<IndexHealthReport> {
+  return invoke('get_index_health');
+}
+
+export async function getIndexProgress(): Promise<IndexProgressSummary> {
+  return invoke('get_index_progress');
+}
+
+export async function getFilesToResume(): Promise<FileIndexState[]> {
+  return invoke('get_files_to_resume');
+}
+
+export async function optimizeDatabase(): Promise<void> {
+  return invoke('optimize_database');
+}
+
+export async function exportDiagnosticBundle(): Promise<string> {
+  return invoke('export_diagnostic_bundle');
+}
+
+// Semantic Links
+export async function getSemanticLinksForFile(fileId: number, limit = 10): Promise<SemanticLink[]> {
+  return invoke('get_semantic_links_for_file', { file_id: fileId, limit });
+}
+
+// Folder Recommendations & User Feedback
+export async function recordUserFeedback(feedback: UserFeedback): Promise<UserFeedbackResult> {
+  return invoke('record_user_feedback', feedback as unknown as Record<string, unknown>)
 }

@@ -44,4 +44,19 @@ test.describe('Settings', () => {
   test('ML Initialize button visible when not initialized', async ({ page }) => {
     await expect(page.locator('button:has-text("Initialize ML Pipeline")')).toBeVisible();
   });
+
+  test('Diagnostics tab shows index health', async ({ page }) => {
+    await page.click('button:has-text("Diagnostics")');
+    await expect(page.locator('text=Index Health Diagnostics')).toBeVisible();
+    await expect(page.locator('text=Total Files')).toBeVisible();
+    await expect(page.locator('text=Indexed')).toBeVisible();
+    await expect(page.locator('text=Pending')).toBeVisible();
+    await expect(page.locator('text=Orphaned Chunks')).toBeVisible();
+  });
+
+  test('Diagnostics tab has VACUUM and Export buttons', async ({ page }) => {
+    await page.click('button:has-text("Diagnostics")');
+    await expect(page.locator('button:has-text("Optimize & Compact DB")')).toBeVisible();
+    await expect(page.locator('button:has-text("Export Diagnostic Bundle")')).toBeVisible();
+  });
 });
