@@ -639,10 +639,15 @@ impl OrtEmbedder {
             .session
             .lock()
             .map_err(|e| FileMindError::ml(format!("Failed to lock session: {}", e)))?;
+        // BERT-family ONNX graphs (bge-small, MiniLM) take token_type_ids as a
+        // third input; supply an all-zero segment tensor of shape [batch, seq].
+        let token_type_ids_tensor = Tensor::from_array((shape, vec![0i64; batch_size * seq_len]))
+            .map_err(|e| FileMindError::ml(format!("Failed to create token_type_ids tensor: {}", e)))?;
         let outputs = session
             .run(vec![
                 ("input_ids", input_ids_tensor),
                 ("attention_mask", attention_mask_tensor),
+                ("token_type_ids", token_type_ids_tensor),
             ])
             .map_err(|e| FileMindError::ml(format!("ONNX inference failed: {}", e)))?;
 
@@ -717,6 +722,25 @@ impl EmbeddingModel for OrtEmbedder {
         let attention_mask: Vec<Vec<i64>> = encoding
             .iter()
             .map(|e| e.get_attention_mask().iter().map(|&x| x as i64).collect())
+            .collect();
+
+        // Pad all sequences in the batch to a uniform length (the ONNX graph
+        // requires a rectangular [batch, seq] tensor). Padding positions get
+        // attention_mask = 0 and are excluded from mean pooling downstream.
+        let max_len = input_ids.iter().map(|s| s.len()).max().unwrap_or(0);
+        let input_ids: Vec<Vec<i64>> = input_ids
+            .into_iter()
+            .map(|mut s| {
+                s.resize(max_len, 0);
+                s
+            })
+            .collect();
+        let attention_mask: Vec<Vec<i64>> = attention_mask
+            .into_iter()
+            .map(|mut s| {
+                s.resize(max_len, 0);
+                s
+            })
             .collect();
 
         // Run inference

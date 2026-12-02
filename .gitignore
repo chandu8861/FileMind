@@ -4,3 +4,9 @@ filemind-portable
 playwright-report
 test-results
 *.snap.new
+
+# Local model cache / runtime (large, fetched via scripts)
+/data
+/dist
+benchmarks/target
+benchmarks/Cargo.lock

@@ -1,0 +1,94 @@
+[
+  {
+    "engine": "standard-int8-onnx",
+    "model": "Xenova/bge-small-en-v1.5 (model_int8.onnx)",
+    "embedding_dim": 384,
+    "retrieval": {
+      "bm25_only": {
+        "recall_at_10": 0.8333333333333334,
+        "ndcg_at_10": 1.0,
+        "mrr_at_10": 1.0
+      },
+      "vector_only": {
+        "recall_at_10": 0.8333333333333334,
+        "ndcg_at_10": 1.0,
+        "mrr_at_10": 1.0
+      },
+      "hybrid_rrf": {
+        "recall_at_10": 0.8333333333333334,
+        "ndcg_at_10": 1.0,
+        "mrr_at_10": 1.0
+      }
+    },
+    "dedup": {
+      "exact_precision": 1.0,
+      "exact_recall": 1.0,
+      "hardlink_excluded": false,
+      "near_precision": 1.0,
+      "near_recall": 0.0,
+      "cross_format_precision": 0.0,
+      "cross_format_recall": 0.0
+    },
+    "clustering": {
+      "purity": 1.0,
+      "nmi": 0.9595081327825563,
+      "ari": 0.9320388349514563,
+      "outlier_pct_before": 0.0,
+      "outlier_pct_after": 0.0
+    },
+    "system": {
+      "cold_start_ms": 634.7922,
+      "embed_ms_per_chunk": 7.543033750000001,
+      "idle_rss_mb": 81.39453125,
+      "peak_indexing_rss_mb": 86.13671875,
+      "index_total_ms": 614.8179,
+      "hybrid_p50_ms": 0.7489
+    }
+  },
+  {
+    "engine": "lite-model2vec",
+    "model": "minishlab/potion-base-4M (model.safetensors)",
+    "embedding_dim": 256,
+    "retrieval": {
+      "bm25_only": {
+        "recall_at_10": 0.8333333333333334,
+        "ndcg_at_10": 1.0,
+        "mrr_at_10": 1.0
+      },
+      "vector_only": {
+        "recall_at_10": 0.8333333333333334,
+        "ndcg_at_10": 1.0,
+        "mrr_at_10": 1.0
+      },
+      "hybrid_rrf": {
+        "recall_at_10": 0.8333333333333334,
+        "ndcg_at_10": 1.0,
+        "mrr_at_10": 1.0
+      }
+    },
+    "dedup": {
+      "exact_precision": 1.0,
+      "exact_recall": 1.0,
+      "hardlink_excluded": false,
+      "near_precision": 1.0,
+      "near_recall": 0.0,
+      "cross_format_precision": 0.0,
+      "cross_format_recall": 0.0
+    },
+    "clustering": {
+      "purity": 1.0,
+      "nmi": 0.9587105826093276,
+      "ari": 0.930011862396204,
+      "outlier_pct_before": 0.0,
+      "outlier_pct_after": 0.0
+    },
+    "system": {
+      "cold_start_ms": 155.7671,
+      "embed_ms_per_chunk": 0.05581625,
+      "idle_rss_mb": 62.69921875,
+      "peak_indexing_rss_mb": 64.55078125,
+      "index_total_ms": 123.2107,
+      "hybrid_p50_ms": 0.6066
+    }
+  }
+]
