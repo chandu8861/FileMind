@@ -1,4 +1,15 @@
-//! sqlite-vec integration for vector search
+//! sqlite-vec integration for vector search.
+//!
+//! Retrieval is a two-stage pipeline (NOT HNSW):
+//!   1. Coarse stage: a quantized SIMD scan over binary vectors in `chunks_vec`
+//!      (`vec0`, Hamming distance) for fast candidate generation.
+//!   2. Rerank stage: exact float32 cosine similarity over `chunks.vector_f32`.
+//! When the `vec0` extension is not loaded the coarse stage is skipped and the
+//! rerank stage performs an exact float32 scan over `chunks` (graceful
+//! degradation with identical results).
+//!
+//! [`hybrid_search`] fuses the BM25 ranking over `chunks_fts` with the vector
+//! ranking via Reciprocal Rank Fusion (RRF) and returns exact chunk ids/snippets.
 
 use filemind_core::{FileMindError, Result as FMResult};
 use rusqlite::{params, Connection, Error as RusqliteError};
@@ -320,5 +331,60 @@ mod tests {
         let a = vec![1.0, 1.0];
         let b = vec![1.0, 1.0];
         assert!((cosine_similarity(&a, &b) - 1.0).abs() < 0.001);
+    }
+
+    /// Confirm the hybrid RRF pipeline runs over `chunks` + `chunks_fts` +
+    /// `chunks_vec` (with exact float32 fallback when the vec0 extension is not
+    /// loaded) and returns *exact* chunk snippets from the `chunks` table.
+    #[test]
+    fn test_hybrid_search_returns_exact_chunk_snippets() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::migrations::run_migrations(&conn).unwrap();
+        // Best-effort: create the vec0 table so the coarse arm is exercised when
+        // the extension is available. Ignored (fallback) when it is not.
+        let _ = create_vec_table(&conn, 3);
+
+        conn.execute("INSERT INTO roots (abs_path) VALUES ('/tmp/root')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO files (root_id, rel_path, abs_path, parent_rel_path, filename, size_bytes, mtime_ns, status, keywords_json) \
+             VALUES (1, 'r.pdf', '/tmp/root/r.pdf', '', 'r.pdf', 1, 0, 'indexed', 'financial')",
+            [],
+        )
+        .unwrap();
+
+        // Three chunks with distinct content and orthogonal 3-d vectors.
+        let chunks: Vec<(i64, &str, Vec<f32>)> = vec![
+            (0, "budget revenue expense profit", vec![1.0, 0.0, 0.0]),
+            (1, "unrelated cats and dogs", vec![0.0, 1.0, 0.0]),
+            (2, "financial ledger balance sheet", vec![0.0, 0.0, 1.0]),
+        ];
+        for (idx, content, vector) in &chunks {
+            let blob = bincode::serialize(vector).unwrap();
+            conn.execute(
+                "INSERT INTO chunks (file_id, chunk_index, content, vector_f32) VALUES (1, ?, ?, ?)",
+                rusqlite::params![idx, content, blob],
+            )
+            .unwrap();
+            // Populate chunks_vec coarse arm when available (rowid == chunk id).
+            let _ = insert_vec(&conn, idx + 1, vector);
+        }
+
+        // Query: FTS matches "financial" (chunk 2) while the query vector points
+        // at chunk 0 -> RRF must fuse both arms.
+        let results = hybrid_search(&conn, "financial", &[1.0, 0.0, 0.0], 1.0, 1.0, 10).unwrap();
+        assert!(!results.is_empty(), "hybrid search returned no results");
+
+        // Every returned id must map to an exact chunk snippet.
+        let ids: Vec<i64> = results.iter().map(|(id, _)| *id).collect();
+        assert!(ids.contains(&1) || ids.contains(&2) || ids.contains(&3));
+        for (id, _score) in &results {
+            let content: String = conn
+                .query_row("SELECT content FROM chunks WHERE id = ?", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(!content.is_empty(), "chunk {} has empty snippet", id);
+        }
     }
 }

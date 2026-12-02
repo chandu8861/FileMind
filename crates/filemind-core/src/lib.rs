@@ -13,7 +13,7 @@ pub use models::*;
 pub use paths::PortablePaths;
 
 /// Current database schema version
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
 
 /// Default embedding dimension for standard models (bge-small-en-v1.5, all-MiniLM-L6-v2)
 pub const DEFAULT_EMBEDDING_DIM: usize = 384;

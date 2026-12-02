@@ -159,8 +159,8 @@ impl ActionExecutor {
                     step_result.error_message = Some(e.to_string());
                     error!("Step {} failed: {}", step.id, e);
                     step_result.completed_at = Some(Utc::now());
-                    step_result.duration_ms =
-                        (step_result.completed_at.unwrap() - step_started).num_milliseconds() as u64;
+                    step_result.duration_ms = (step_result.completed_at.unwrap() - step_started)
+                        .num_milliseconds() as u64;
                     step_results.push(step_result);
 
                     success = false;
@@ -229,7 +229,10 @@ impl ActionExecutor {
                 // the original tree stays 100% untouched.
                 ActionType::Delete { .. } | ActionType::CreateDir { .. } => Ok((0, 0, None)),
                 // Metadata + OS actions do not move originals.
-                other => self.execute_step(&ActionStep::new(other.clone(), String::new())).await,
+                other => {
+                    self.execute_step(&ActionStep::new(other.clone(), String::new()))
+                        .await
+                }
             };
 
             let mut step_result = StepResult {
@@ -665,7 +668,10 @@ impl ActionExecutor {
     async fn execute_custom(&self, command: &str, args: &[String]) -> Result<StepOutcome> {
         // Direct exec (no shell): the command is launched as-is, never via a
         // shell, so there is no interpolation/injection surface.
-        let output = tokio::process::Command::new(command).args(args).output().await?;
+        let output = tokio::process::Command::new(command)
+            .args(args)
+            .output()
+            .await?;
 
         if !output.status.success() {
             return Err(FileMindError::Io(std::io::Error::other(format!(
@@ -760,7 +766,9 @@ impl ActionExecutor {
 
         #[cfg(windows)]
         {
-            tokio::process::Command::new(application).arg(path).spawn()?;
+            tokio::process::Command::new(application)
+                .arg(path)
+                .spawn()?;
         }
         #[cfg(target_os = "macos")]
         {
@@ -770,7 +778,9 @@ impl ActionExecutor {
         }
         #[cfg(target_os = "linux")]
         {
-            tokio::process::Command::new(application).arg(path).spawn()?;
+            tokio::process::Command::new(application)
+                .arg(path)
+                .spawn()?;
         }
 
         Ok((1, 0, None))
@@ -824,7 +834,10 @@ fn set_clipboard_text(text: &str) -> Result<()> {
     const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 0x0002;
 
-    let wide: Vec<u16> = OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let bytes = wide.len() * std::mem::size_of::<u16>();
 
     unsafe {
@@ -932,7 +945,10 @@ mod tests {
         assert!(result.success);
         assert!(dst_dir.join("report (1).pdf").exists());
         assert!(!src.exists());
-        assert_eq!(std::fs::read(dst_dir.join("report.pdf")).unwrap(), b"EXISTING");
+        assert_eq!(
+            std::fs::read(dst_dir.join("report.pdf")).unwrap(),
+            b"EXISTING"
+        );
 
         ex.rollback(&result.step_results).await.unwrap();
         assert!(src.exists());
@@ -962,10 +978,7 @@ mod tests {
         assert!(src.exists(), "original must remain in virtual mode");
         assert_eq!(std::fs::read(&src).unwrap(), b"HELLO");
         // A shortcut (symlink or stub) exists at the destination.
-        let stub = work
-            .path()
-            .join("vfolder")
-            .join("a.txt.filemind-shortcut");
+        let stub = work.path().join("vfolder").join("a.txt.filemind-shortcut");
         assert!(dst.exists() || stub.exists());
     }
 }

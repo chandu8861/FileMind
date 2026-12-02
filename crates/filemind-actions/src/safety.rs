@@ -59,9 +59,10 @@ fn normalize_lexically(path: &Path) -> PathBuf {
 /// a link out of the managed tree.
 pub fn reject_symlink(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(FileMindError::validation(
-            format!("Refusing to operate on symlink: {:?}", path),
-        )),
+        Ok(meta) if meta.file_type().is_symlink() => Err(FileMindError::validation(format!(
+            "Refusing to operate on symlink: {:?}",
+            path
+        ))),
         Ok(_) => Ok(()),
         Err(e) => Err(FileMindError::Io(e)),
     }
@@ -95,7 +96,11 @@ pub fn disambiguate_destination(to: &Path) -> PathBuf {
         }
     }
     // Extremely unlikely fallback: append a timestamp-ish suffix.
-    let fallback = format!("{}_{}", stem, chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let fallback = format!(
+        "{}_{}",
+        stem,
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
     parent.join(if ext.is_empty() {
         fallback
     } else {
@@ -128,10 +133,7 @@ pub fn create_shortcut(from: &Path, to: &Path) -> Result<()> {
         )));
     }
 
-    let is_dir = from
-        .symlink_metadata()
-        .map(|m| m.is_dir())
-        .unwrap_or(false);
+    let is_dir = from.symlink_metadata().map(|m| m.is_dir()).unwrap_or(false);
 
     #[cfg(unix)]
     {

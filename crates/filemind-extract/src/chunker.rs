@@ -723,7 +723,10 @@ mod tests {
             let hit = fn_chunks
                 .iter()
                 .find(|c| c.text.contains(name) && c.text.contains(marker));
-            assert!(hit.is_some(), "function {name} body was sliced from signature");
+            assert!(
+                hit.is_some(),
+                "function {name} body was sliced from signature"
+            );
         }
     }
 }

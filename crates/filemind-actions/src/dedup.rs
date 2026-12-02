@@ -67,7 +67,14 @@ fn count_distinct_inodes(group: &[&File]) -> usize {
 mod tests {
     use super::*;
 
-    fn file(id: i64, path: &str, size: i64, hash: &str, dev: Option<&str>, ino: Option<&str>) -> File {
+    fn file(
+        id: i64,
+        path: &str,
+        size: i64,
+        hash: &str,
+        dev: Option<&str>,
+        ino: Option<&str>,
+    ) -> File {
         File {
             id,
             root_id: 1,

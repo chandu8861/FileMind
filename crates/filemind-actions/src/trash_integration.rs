@@ -96,10 +96,7 @@ impl TrashManager {
                     size: 0,
                     trashed_at,
                     success: false,
-                    error_message: Some(format!(
-                        "Refusing to trash symlink: {:?}",
-                        path
-                    )),
+                    error_message: Some(format!("Refusing to trash symlink: {:?}", path)),
                 };
             }
         }

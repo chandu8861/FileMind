@@ -179,7 +179,7 @@ pub struct UserFeedback {
     pub file_id: i64,
     pub action_type: String,
     pub predicted_target: Option<String>,
-    pub chosen_target: Option<String>,
+    pub chosen_target: String,
     pub created_at: i64,
 }
 

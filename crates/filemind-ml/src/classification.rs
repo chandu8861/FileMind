@@ -386,6 +386,15 @@ impl Classifier {
         self.prototype_threshold = threshold.clamp(0.0, 1.0);
     }
 
+    /// Classify a single chunk and return the full result (category, confidence, layer).
+    pub fn classify_single(
+        &self,
+        chunk: &DocumentChunk,
+        embedding: Option<&[f32]>,
+    ) -> ClassificationResult {
+        self.classify_chunk(chunk, embedding)
+    }
+
     /// Classify chunks using 3-layer approach
     /// Returns tuple of (categories, confidences) for each chunk index
     pub async fn classify_chunks(

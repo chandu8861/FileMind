@@ -139,16 +139,23 @@ sequenceDiagram
 
 ### 2. Hybrid Search (RRF)
 
+Vector retrieval is a **two-stage quantized SIMD scan + exact float32 rerank**
+(not HNSW): stage 1 runs a fast coarse scan over binary-quantized vectors in the
+`chunks_vec` (`vec0`) table using Hamming distance; stage 2 reranks the candidate
+set with exact float32 cosine similarity over `chunks.vector_f32`. When the
+`vec0` extension is unavailable the coarse stage is skipped and stage 2 performs
+an exact float32 scan over `chunks` (graceful degradation, same results).
+
 ```mermaid
 flowchart TD
     Query[User Query] --> Sanitize[FTS5 Sanitizer]
-    Sanitize --> BM25[BM25 Rank via FTS5]
-    Sanitize --> Vec[Vector Search via sqlite-vec]
+    Sanitize --> BM25[BM25 Rank via chunks_fts]
+    Sanitize --> Coarse[Stage 1: Quantized SIMD Hamming scan over chunks_vec]
+    Coarse --> RerankVec[Stage 2: Exact float32 cosine rerank over chunks]
     BM25 --> RRF[Reciprocal Rank Fusion]
-    Vec --> RRF
+    RerankVec --> RRF
     CoAccess[Co-Access Boost] --> RRF
-    RRF --> Rerank[Exact Cosine Rerank Top-150]
-    Rerank --> Results[Top-K Results + Snippets]
+    RRF --> Results[Top-K Results + Exact Chunk Snippets]
 ```
 
 ### 3. 4-Stage Deduplication Funnel

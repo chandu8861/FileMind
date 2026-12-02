@@ -1007,11 +1007,12 @@ impl TagsRepo {
     }
 }
 
-/// Repository for user feedback
-pub struct FeedbackRepo;
+/// Repository for user feedback (schema v6: strict NOT NULL columns)
+pub struct UserFeedbackRepo;
 
-impl FeedbackRepo {
-    pub fn add(conn: &Connection, feedback: &UserFeedback) -> FMResult<i64> {
+impl UserFeedbackRepo {
+    /// Record a single feedback row. `chosen_target` and `action_type` are NOT NULL.
+    pub fn record(conn: &Connection, feedback: &UserFeedback) -> FMResult<i64> {
         conn.execute(
             "INSERT INTO user_feedback (file_id, action_type, predicted_target, chosen_target, created_at) VALUES (?, ?, ?, ?, ?)",
             (&feedback.file_id, &feedback.action_type, &feedback.predicted_target, &feedback.chosen_target, feedback.created_at),
@@ -1019,10 +1020,27 @@ impl FeedbackRepo {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Backwards-compatible alias for [`Self::record`].
+    pub fn add(conn: &Connection, feedback: &UserFeedback) -> FMResult<i64> {
+        Self::record(conn, feedback)
+    }
+
     pub fn get_for_file(conn: &Connection, file_id: i64) -> FMResult<Vec<UserFeedback>> {
         let mut stmt =
             conn.prepare("SELECT * FROM user_feedback WHERE file_id = ? ORDER BY created_at DESC")?;
         let rows = stmt.query_map([file_id], Self::row_to_feedback)?;
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row.map_err(map_row_err)?);
+        }
+        Ok(results)
+    }
+
+    /// Return the most recent feedback rows across all files (newest first).
+    pub fn recent(conn: &Connection, limit: usize) -> FMResult<Vec<UserFeedback>> {
+        let mut stmt =
+            conn.prepare("SELECT * FROM user_feedback ORDER BY created_at DESC, id DESC LIMIT ?")?;
+        let rows = stmt.query_map([limit as i64], Self::row_to_feedback)?;
         let mut results = Vec::new();
         for row in rows {
             results.push(row.map_err(map_row_err)?);

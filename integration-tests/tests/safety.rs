@@ -55,14 +55,7 @@ fn blake3_of(path: &Path) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_file(
-    id: i64,
-    path: &Path,
-    size: i64,
-    hash: &str,
-    dev: &str,
-    ino: &str,
-) -> File {
+fn make_file(id: i64, path: &Path, size: i64, hash: &str, dev: &str, ino: &str) -> File {
     File {
         id,
         root_id: 1,
@@ -73,9 +66,7 @@ fn make_file(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default(),
-        extension: path
-            .extension()
-            .map(|e| e.to_string_lossy().to_string()),
+        extension: path.extension().map(|e| e.to_string_lossy().to_string()),
         size_bytes: size,
         mtime_ns: 0,
         ctime_ns: None,
@@ -135,7 +126,10 @@ async fn test_dry_run_mandatory_no_mutation_on_preview() {
     // Preview must produce a diff and MUST NOT touch the filesystem.
     let diff = service.preview_plan(&plan).await.unwrap();
     assert_eq!(diff.summary.total_files, 2);
-    assert!(f1.exists() && f2.exists(), "preview must not move originals");
+    assert!(
+        f1.exists() && f2.exists(),
+        "preview must not move originals"
+    );
     assert!(!out_dir.join("one.txt").exists());
     assert!(!out_dir.join("two.txt").exists());
 
@@ -158,7 +152,10 @@ async fn test_dry_run_mandatory_no_mutation_on_preview() {
     bad.set_status(PlanStatus::Approved);
     let err = service.execute_plan(bad).await;
     assert!(err.is_err(), "blocking dry-run errors must abort execution");
-    assert!(f1.exists() && f2.exists(), "aborted plan must not mutate files");
+    assert!(
+        f1.exists() && f2.exists(),
+        "aborted plan must not mutate files"
+    );
 }
 
 // ---- 2. hardlink-aware dedup ------------------------------------------------
@@ -234,7 +231,10 @@ async fn test_filename_collision_auto_disambiguation() {
     // Existing file untouched, new file auto-named with (1).
     assert_eq!(std::fs::read(&existing).unwrap(), b"OLD");
     let disambiguated = out.join("report (1).pdf");
-    assert!(disambiguated.exists(), "collision must disambiguate, not overwrite");
+    assert!(
+        disambiguated.exists(),
+        "collision must disambiguate, not overwrite"
+    );
     assert_eq!(std::fs::read(&disambiguated).unwrap(), b"NEW");
 }
 
@@ -251,9 +251,20 @@ async fn test_os_trash_deletion_safe() {
 
     let results = mgr.trash(vec![victim.clone()]).await.unwrap();
     assert_eq!(results.len(), 1);
-    assert!(results[0].success, "trash must succeed: {:?}", results[0].error_message);
-    assert!(!victim.exists(), "original path must be gone after trashing");
-    assert_eq!(mgr.get_count(), 1, "a recoverable trash entry must be recorded");
+    assert!(
+        results[0].success,
+        "trash must succeed: {:?}",
+        results[0].error_message
+    );
+    assert!(
+        !victim.exists(),
+        "original path must be gone after trashing"
+    );
+    assert_eq!(
+        mgr.get_count(),
+        1,
+        "a recoverable trash entry must be recorded"
+    );
 
     // `../../` path traversal is rejected by the safety validator.
     let root = dir.path().to_path_buf();
@@ -268,10 +279,7 @@ async fn test_os_trash_deletion_safe() {
     let created = std::os::unix::fs::symlink(&victim, &link).is_ok();
     if created {
         let res = mgr.trash(vec![link]).await.unwrap();
-        assert!(
-            !res[0].success,
-            "symlink must be rejected, not trashed"
-        );
+        assert!(!res[0].success, "symlink must be rejected, not trashed");
     }
 }
 
@@ -297,7 +305,11 @@ async fn test_batch_25_files_organize_and_full_rollback() {
 
     let plan = approved_plan(ExecutionMode::Automatic, steps);
     let result = ex.execute(&plan).await.unwrap();
-    assert!(result.success, "batch must succeed: {:?}", result.error_message);
+    assert!(
+        result.success,
+        "batch must succeed: {:?}",
+        result.error_message
+    );
     assert_eq!(result.total_files_affected, 25);
     for i in 1..=25 {
         assert!(out.join(format!("file_{i:02}.dat")).exists());
@@ -390,11 +402,19 @@ async fn test_virtual_shortcut_mode_zero_physical_moves() {
 
     let plan = approved_plan(ExecutionMode::VirtualOnly, steps);
     let result = ex.execute(&plan).await.unwrap();
-    assert!(result.success, "virtual plan must succeed: {:?}", result.error_message);
+    assert!(
+        result.success,
+        "virtual plan must succeed: {:?}",
+        result.error_message
+    );
 
     // Zero physical moves: every original is byte-identical and still present.
     for (path, hash) in &originals {
-        assert!(path.exists(), "original {:?} must remain in virtual mode", path);
+        assert!(
+            path.exists(),
+            "original {:?} must remain in virtual mode",
+            path
+        );
         assert_eq!(&blake3_of(path), hash, "original {:?} was mutated", path);
     }
     // A shortcut/alias (symlink or stub) exists for each destination.

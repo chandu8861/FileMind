@@ -222,12 +222,11 @@ impl OfficeExtractor {
 
         // Read word/document.xml
         let mut doc_xml = String::new();
-        let mut entry = archive
-            .by_name("word/document.xml")
-            .map_err(|e| FileMindError::extractor(format!("Missing/!unreadable word/document.xml: {}", e)))?;
-        std::io::Read::read_to_string(&mut entry, &mut doc_xml).map_err(|e| {
-            FileMindError::extractor(format!("Failed to read document.xml: {}", e))
+        let mut entry = archive.by_name("word/document.xml").map_err(|e| {
+            FileMindError::extractor(format!("Missing/!unreadable word/document.xml: {}", e))
         })?;
+        std::io::Read::read_to_string(&mut entry, &mut doc_xml)
+            .map_err(|e| FileMindError::extractor(format!("Failed to read document.xml: {}", e)))?;
         drop(entry);
 
         // Parse XML to extract text
@@ -340,9 +339,9 @@ impl OfficeExtractor {
 
         // Find all slide XML files
         for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| FileMindError::extractor(format!("Unreadable PPTX entry {}: {}", i, e)))?;
+            let mut entry = archive.by_index(i).map_err(|e| {
+                FileMindError::extractor(format!("Unreadable PPTX entry {}: {}", i, e))
+            })?;
             let name = entry.name().to_string();
             if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
                 slide_count += 1;
@@ -944,8 +943,16 @@ mod tests {
     fn test_incompatible_grammar_falls_back_to_text() {
         let dir = tempdir().unwrap();
         for (ext, src, marker) in [
-            ("rs", "fn alpha() {\n    let a = 1;\n    let _b = a + 1; // ALPHA_MARKER\n}\n", "ALPHA_MARKER"),
-            ("py", "def alpha():\n    a = 1\n    return a + 1  # ALPHA_MARKER\n", "ALPHA_MARKER"),
+            (
+                "rs",
+                "fn alpha() {\n    let a = 1;\n    let _b = a + 1; // ALPHA_MARKER\n}\n",
+                "ALPHA_MARKER",
+            ),
+            (
+                "py",
+                "def alpha():\n    a = 1\n    return a + 1  # ALPHA_MARKER\n",
+                "ALPHA_MARKER",
+            ),
         ] {
             // Direct AST parse is unavailable for these ABIs -> clean Err.
             assert!(
@@ -954,7 +961,10 @@ mod tests {
             );
             // Full extraction still succeeds via text fallback, body intact.
             let file = dir.path().join(format!("sample.{ext}"));
-            File::create(&file).unwrap().write_all(src.as_bytes()).unwrap();
+            File::create(&file)
+                .unwrap()
+                .write_all(src.as_bytes())
+                .unwrap();
             let content = CodeExtractor.extract(&file).unwrap();
             assert!(
                 content.text.contains(marker),
@@ -982,10 +992,13 @@ mod tests {
     fn test_password_protected_archive_degrades_gracefully() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("secret.docx");
-        write_zip(&file, &[(
-            "word/document.xml",
-            r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>secret</w:t></w:r></w:p></w:body></w:document>"#,
-        )]);
+        write_zip(
+            &file,
+            &[(
+                "word/document.xml",
+                r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>secret</w:t></w:r></w:p></w:body></w:document>"#,
+            )],
+        );
         set_zip_encrypted(&file);
 
         let result = OfficeExtractor.extract(&file);
