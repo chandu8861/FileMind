@@ -26,4 +26,16 @@ regex = "1.10"
 dirs = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }
-opener = "0.6"
+opener = { version = "0.6", features = ["reveal"] }
+
+# opener 0.6's `reveal` feature omits some transitive winapi features it
+# actually uses; enable them here (features are additive across the graph).
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = [
+    "minwindef",
+    "ntdef",
+    "winerror",
+    "combaseapi",
+    "objbase",
+    "shtypes",
+] }
