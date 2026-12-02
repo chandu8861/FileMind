@@ -19,6 +19,9 @@ pub enum ExecutionMode {
     Automatic,
     /// Batch execute multiple plans
     Batch,
+    /// Virtual Smart Folder / OS shortcut mode: originals are never moved or
+    /// mutated; only shortcuts/aliases are created at the destinations.
+    VirtualOnly,
 }
 
 /// Status of an action plan
@@ -128,6 +131,12 @@ pub struct RollbackData {
     pub original_metadata: Option<HashMap<String, String>>,
     pub trash_id: Option<String>,
     pub backup_path: Option<PathBuf>,
+    /// BLAKE3 hash of the file content captured before the mutation. Verified
+    /// before restoring during rollback so a corrupted/tampered backup is never
+    /// blindly moved back.
+    pub blake3_hash: Option<String>,
+    /// Whether the affected path is a directory (affects rollback removal).
+    pub is_dir: bool,
 }
 
 /// Action plan containing multiple steps

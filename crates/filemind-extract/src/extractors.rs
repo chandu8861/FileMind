@@ -50,10 +50,28 @@ pub trait Extractor: Send + Sync {
 /// Plain text / markdown extractor
 pub struct TextExtractor;
 
+/// Hard cap for plain-text extraction (2 MB). Larger text/log files are rejected
+/// with a clean error instead of being read fully into memory.
+const MAX_TEXT_SIZE: u64 = 2 * 1024 * 1024;
+
 impl Extractor for TextExtractor {
     fn extract(&self, path: &Path) -> Result<ExtractedContent> {
-        let text = fs::read_to_string(path)
+        // Enforce the 2 MB cap before reading so oversized logs never allocate.
+        let len = fs::metadata(path)
+            .map_err(|e| FileMindError::extractor(format!("Failed to stat text file: {}", e)))?
+            .len();
+        if len > MAX_TEXT_SIZE {
+            return Err(FileMindError::extractor(format!(
+                "Text file exceeds 2 MB cap ({} bytes): {:?}",
+                len, path
+            )));
+        }
+
+        // Read raw bytes and decode lossily so non-UTF8 input degrades to text
+        // (with U+FFFD replacement chars) instead of failing hard.
+        let bytes = fs::read(path)
             .map_err(|e| FileMindError::extractor(format!("Failed to read text file: {}", e)))?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
 
         let word_count = text.split_whitespace().count();
 
@@ -89,6 +107,10 @@ impl Extractor for TextExtractor {
                 | "cfg"
                 | "conf"
         )
+    }
+
+    fn max_file_size(&self) -> u64 {
+        MAX_TEXT_SIZE
     }
 }
 
@@ -200,11 +222,13 @@ impl OfficeExtractor {
 
         // Read word/document.xml
         let mut doc_xml = String::new();
-        if let Ok(mut entry) = archive.by_name("word/document.xml") {
-            std::io::Read::read_to_string(&mut entry, &mut doc_xml).map_err(|e| {
-                FileMindError::extractor(format!("Failed to read document.xml: {}", e))
-            })?;
-        }
+        let mut entry = archive
+            .by_name("word/document.xml")
+            .map_err(|e| FileMindError::extractor(format!("Missing/!unreadable word/document.xml: {}", e)))?;
+        std::io::Read::read_to_string(&mut entry, &mut doc_xml).map_err(|e| {
+            FileMindError::extractor(format!("Failed to read document.xml: {}", e))
+        })?;
+        drop(entry);
 
         // Parse XML to extract text
         let text = self.parse_docx_xml(&doc_xml)?;
@@ -316,18 +340,19 @@ impl OfficeExtractor {
 
         // Find all slide XML files
         for i in 0..archive.len() {
-            if let Ok(mut entry) = archive.by_index(i) {
-                let name = entry.name().to_string();
-                if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
-                    slide_count += 1;
-                    let mut xml = String::new();
-                    std::io::Read::read_to_string(&mut entry, &mut xml)?;
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| FileMindError::extractor(format!("Unreadable PPTX entry {}: {}", i, e)))?;
+            let name = entry.name().to_string();
+            if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
+                slide_count += 1;
+                let mut xml = String::new();
+                std::io::Read::read_to_string(&mut entry, &mut xml)?;
 
-                    // Extract text from slide
-                    let slide_text = self.parse_pptx_xml(&xml)?;
-                    all_text.push_str(&slide_text);
-                    all_text.push('\n');
-                }
+                // Extract text from slide
+                let slide_text = self.parse_pptx_xml(&xml)?;
+                all_text.push_str(&slide_text);
+                all_text.push('\n');
             }
         }
 
@@ -634,6 +659,14 @@ impl Extractor for CodeExtractor {
 }
 
 impl CodeExtractor {
+    /// Test-only helper: parse `text` as `ext` and return AST code chunks.
+    #[cfg(test)]
+    pub(crate) fn extract_text_for_test(&self, text: &str, ext: &str) -> Result<Vec<CodeChunk>> {
+        let language = crate::language::get_language_for_extension(ext)
+            .ok_or_else(|| FileMindError::extractor("unsupported test extension"))?;
+        self.parse_with_tree_sitter(text, language)
+    }
+
     fn parse_with_tree_sitter(
         &self,
         text: &str,
@@ -666,14 +699,22 @@ impl CodeExtractor {
             kind,
             "function_item"
                 | "function_definition"
+                | "function_declaration"
                 | "method_definition"
+                | "method_declaration"
+                | "constructor_declaration"
                 | "struct_item"
+                | "struct_specifier"
                 | "class_definition"
+                | "class_declaration"
+                | "class_specifier"
                 | "impl_item"
                 | "enum_item"
+                | "enum_declaration"
                 | "trait_item"
                 | "mod_item"
                 | "module_definition"
+                | "namespace_definition"
                 | "interface_declaration"
                 | "type_declaration"
         ) {
@@ -795,7 +836,241 @@ mod tests {
         assert!(registry.get_extractor("txt").is_some());
         assert!(registry.get_extractor("pdf").is_some());
         assert!(registry.get_extractor("docx").is_some());
+        assert!(registry.get_extractor("pptx").is_some());
         assert!(registry.get_extractor("rs").is_some());
         assert!(registry.get_extractor("xyz").is_none());
+    }
+
+    /// Build a minimal .pptx (zip with two slides) and assert text + slide count.
+    #[test]
+    fn test_pptx_extraction() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("deck.pptx");
+        write_zip(
+            &file,
+            &[
+                (
+                    "ppt/slides/slide1.xml",
+                    r#"<p:sld xmlns:p="p" xmlns:a="a"><a:t>Hello</a:t><a:p><a:r><a:t>Slide One</a:t></a:r></a:p></p:sld>"#,
+                ),
+                (
+                    "ppt/slides/slide2.xml",
+                    r#"<p:sld xmlns:p="p" xmlns:a="a"><a:t>Slide Two</a:t></p:sld>"#,
+                ),
+            ],
+        );
+
+        let content = OfficeExtractor.extract(&file).unwrap();
+        assert_eq!(content.metadata.page_count, 2);
+        assert!(content.text.contains("Hello"));
+        assert!(content.text.contains("Slide One"));
+        assert!(content.text.contains("Slide Two"));
+        assert!(!content.needs_ocr);
+    }
+
+    /// tree-sitter chunking must keep each function/method body intact (the body
+    /// marker stays in the same chunk as its signature) and split along
+    /// declaration boundaries.
+    ///
+    /// NOTE: the workspace pins `tree-sitter` 0.23 (ABI <= 14). The cached
+    /// `tree-sitter-rust` (0.24) and `tree-sitter-python` (0.25) grammars emit
+    /// ABI 15 and therefore cannot be loaded by this runtime; those languages
+    /// degrade gracefully to text chunking (covered separately below). The
+    /// ABI-14 grammars (typescript/js, c, java) are verified for true AST
+    /// boundary splitting here.
+    #[test]
+    fn test_code_chunking_respects_function_boundaries() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "ts",
+                "function alpha(): number {\n  const a = 1;\n  return a + 1;\n}\nfunction beta(): number {\n  const c = 3;\n  return c + 1;\n}\n",
+                "alpha",
+                "return a + 1;",
+            ),
+            (
+                "js",
+                "function alpha() {\n  const a = 1;\n  return a + 1;\n}\nfunction beta() {\n  const c = 3;\n  return c + 1;\n}\n",
+                "alpha",
+                "return a + 1;",
+            ),
+            (
+                "c",
+                "int alpha(void) {\n  int a = 1;\n  return a + 1;\n}\n\nint beta(void) {\n  int c = 3;\n  return c + 1;\n}\n",
+                "alpha",
+                "return a + 1;",
+            ),
+            (
+                "java",
+                "class Demo {\n  int alpha() {\n    int a = 1;\n    return a + 1;\n  }\n}\n",
+                "alpha",
+                "return a + 1;",
+            ),
+        ];
+
+        for (ext, src, name, marker) in cases {
+            let extractor = CodeExtractor;
+            let chunks = extractor
+                .extract_text_for_test(src, ext)
+                .expect("tree-sitter parse must succeed");
+
+            // Match by body content (language-agnostic): the signature token and
+            // the body marker must live in the same whole-block chunk.
+            let whole = chunks
+                .iter()
+                .find(|c| c.text.contains(*name) && c.text.contains(marker));
+            let whole = whole.unwrap_or_else(|| {
+                panic!("no single chunk for {name} in .{ext} kept its body intact")
+            });
+            assert!(
+                whole.text.contains('}'),
+                "chunk for {name} in .{ext} is not a complete block"
+            );
+            // No chunk may contain the signature without its body marker.
+            for c in &chunks {
+                if c.text.contains(*name) && c.text.contains('{') {
+                    assert!(
+                        c.text.contains(marker),
+                        "function {name} in .{ext} was sliced mid-block"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Grammars whose ABI exceeds the pinned runtime (rust 0.24 / python 0.25)
+    /// must not panic: extraction falls back to whole-file text (no mid-block
+    /// slicing) and still returns the full source.
+    #[test]
+    fn test_incompatible_grammar_falls_back_to_text() {
+        let dir = tempdir().unwrap();
+        for (ext, src, marker) in [
+            ("rs", "fn alpha() {\n    let a = 1;\n    let _b = a + 1; // ALPHA_MARKER\n}\n", "ALPHA_MARKER"),
+            ("py", "def alpha():\n    a = 1\n    return a + 1  # ALPHA_MARKER\n", "ALPHA_MARKER"),
+        ] {
+            // Direct AST parse is unavailable for these ABIs -> clean Err.
+            assert!(
+                CodeExtractor.extract_text_for_test(src, ext).is_err(),
+                ".{ext} grammar is ABI-incompatible with pinned runtime"
+            );
+            // Full extraction still succeeds via text fallback, body intact.
+            let file = dir.path().join(format!("sample.{ext}"));
+            File::create(&file).unwrap().write_all(src.as_bytes()).unwrap();
+            let content = CodeExtractor.extract(&file).unwrap();
+            assert!(
+                content.text.contains(marker),
+                "text fallback for .{ext} must retain the full body"
+            );
+        }
+    }
+
+    /// Corrupted PDF must return a clean error, never panic.
+    #[test]
+    fn test_corrupted_pdf_degrades_gracefully() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("broken.pdf");
+        File::create(&file)
+            .unwrap()
+            .write_all(b"%PDF-1.4 this is not a real pdf body")
+            .unwrap();
+
+        let result = PdfExtractor.extract(&file);
+        assert!(result.is_err(), "corrupted PDF must error, not panic");
+    }
+
+    /// A password-protected (encrypted) archive must surface a clean error.
+    #[test]
+    fn test_password_protected_archive_degrades_gracefully() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("secret.docx");
+        write_zip(&file, &[(
+            "word/document.xml",
+            r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>secret</w:t></w:r></w:p></w:body></w:document>"#,
+        )]);
+        set_zip_encrypted(&file);
+
+        let result = OfficeExtractor.extract(&file);
+        assert!(
+            result.is_err(),
+            "encrypted archive must error, not silently yield empty text"
+        );
+    }
+
+    /// Non-UTF8 text decodes lossily (U+FFFD) instead of failing.
+    #[test]
+    fn test_non_utf8_text_degrades_gracefully() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("blob.txt");
+        File::create(&file)
+            .unwrap()
+            .write_all(&[0xff, 0xfe, 0x00, b'h', b'i'])
+            .unwrap();
+
+        let content = TextExtractor.extract(&file).unwrap();
+        assert!(
+            content.text.contains('\u{FFFD}'),
+            "non-UTF8 bytes must become replacement chars"
+        );
+    }
+
+    /// A 25 MB log file is rejected by the 2 MB cap (no full read, no OOM).
+    #[test]
+    fn test_large_log_respects_2mb_cap() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("huge.log");
+        // Sparse-ish write: 25 MB of 'a'.
+        let chunk = vec![b'a'; 1024 * 1024];
+        {
+            let mut f = File::create(&file).unwrap();
+            for _ in 0..25 {
+                f.write_all(&chunk).unwrap();
+            }
+        }
+
+        let direct = TextExtractor.extract(&file);
+        assert!(direct.is_err(), "direct extract must reject >2MB");
+        assert!(
+            direct.unwrap_err().to_string().contains("2 MB"),
+            "error must mention the 2 MB cap"
+        );
+
+        let registry = ExtractorRegistry::new();
+        assert!(
+            registry.extract(&file).is_err(),
+            "registry must reject >2MB via max_file_size"
+        );
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        let file = File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for (name, body) in entries {
+            zip.start_file(*name, zip::write::FileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// Flip the "encrypted" general-purpose bit in the local + central headers so
+    /// the `zip` reader reports the entry as password-protected.
+    fn set_zip_encrypted(path: &Path) {
+        let mut data = std::fs::read(path).unwrap();
+        let local_sig = 0x0403_4b50u32;
+        let central_sig = 0x0201_4b50u32;
+        let mut i = 0;
+        while i + 4 <= data.len() {
+            let sig = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+            if sig == local_sig {
+                // general purpose flag is at offset 6 of the local header
+                let flag = u16::from_le_bytes([data[i + 6], data[i + 7]]) | 0x0001;
+                data[i + 6..i + 8].copy_from_slice(&flag.to_le_bytes());
+            } else if sig == central_sig {
+                // general purpose flag is at offset 8 of the central header
+                let flag = u16::from_le_bytes([data[i + 8], data[i + 9]]) | 0x0001;
+                data[i + 8..i + 10].copy_from_slice(&flag.to_le_bytes());
+            }
+            i += 1;
+        }
+        std::fs::write(path, data).unwrap();
     }
 }

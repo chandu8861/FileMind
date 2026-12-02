@@ -1827,6 +1827,7 @@ dependencies = [
  "tracing",
  "trash",
  "uuid",
+ "winapi",
 ]
 
 [[package]]
@@ -1915,22 +1916,6 @@ dependencies = [
  "tokio",
  "tracing",
  "xxhash-rust",
-]
-
-[[package]]
-name = "filemind-ml-integration"
-version = "0.1.0"
-dependencies = [
- "filemind-core",
- "filemind-extract",
- "filemind-ml",
- "filemind-scanner",
- "filemind-store",
- "opener",
- "rusqlite",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -3062,6 +3047,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "integration-tests"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "filemind-actions",
+ "filemind-core",
+ "filemind-extract",
+ "filemind-store",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3441,6 +3439,7 @@ version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
 dependencies = [
+ "cc",
  "pkg-config",
 ]
 
@@ -4322,7 +4321,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c62dcb6174f9cb326eac248f07e955d5d559c272730b6c03e396b443b562788"
 dependencies = [
  "bstr",
+ "dbus",
  "normpath",
+ "url",
  "winapi",
 ]
 
