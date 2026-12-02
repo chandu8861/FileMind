@@ -1,79 +1,115 @@
 #!/usr/bin/env bash
 # FileMind Portable Package Builder
-# Creates a self-contained portable directory for USB distribution
-# Usage: ./scripts/package_portable.sh [--release] [--output ./filemind-portable]
+# Assembles ./dist/FileMind-Portable/ for USB distribution.
+#
+# Usage: ./scripts/package_portable.sh [--release] [--output ./dist/FileMind-Portable]
 
 set -euo pipefail
 
-BUILD_MODE="${1:-release}"
-OUTPUT_DIR="${2:-./filemind-portable}"
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_MODE="release"
+OUTPUT_DIR="./dist/FileMind-Portable"
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release) BUILD_MODE="release"; shift ;;
+        --debug)   BUILD_MODE="debug"; shift ;;
+        --output)  OUTPUT_DIR="$2"; shift 2 ;;
+        *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
 
-log_info() { echo -e "${GREEN}[INFO]${NC} $*"; }
-log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+DATA_DIR="${OUTPUT_DIR}/data"
 
-main() {
-    echo "=========================================="
-    echo "  FileMind Portable Package Builder"
-    echo "  Mode: ${BUILD_MODE}"
-    echo "  Output: ${OUTPUT_DIR}"
-    echo "=========================================="
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+log_info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
+log_warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
+log_pass()  { echo -e "\033[0;36m[PASS]\033[0m $*"; }
 
-    cd "${PROJECT_ROOT}"
+echo "=========================================="
+echo "  FileMind Portable Package Builder"
+echo "  Mode:       ${BUILD_MODE}"
+echo "  Output:     ${OUTPUT_DIR}"
+echo "  Project:    ${PROJECT_ROOT}"
+echo "=========================================="
 
-    # Build release binary
-    log_info "Building release binary..."
-    if [[ "${BUILD_MODE}" == "release" ]]; then
-        cargo build --release -p filemind
-    else
-        cargo build -p filemind
-    fi
+cd "${PROJECT_ROOT}"
 
-    # Determine binary name and path
-    local binary_name="filemind"
-    if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-        binary_name="filemind.exe"
-    fi
+# ---------------------------------------------------------------------------
+# 1. Build the binary
+# ---------------------------------------------------------------------------
+log_info "Building ${BUILD_MODE} binary (cargo -p filemind)..."
+if [[ "${BUILD_MODE}" == "release" ]]; then
+    cargo build --release -p filemind
+else
+    cargo build -p filemind
+fi
 
-    local binary_path
-    if [[ "${BUILD_MODE}" == "release" ]]; then
-        binary_path="target/release/${binary_name}"
-    else
-        binary_path="target/debug/${binary_name}"
-    fi
+BINARY_NAME="filemind"
+[[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* || "$OSTYPE" == win32 || "$(uname -s)" == "Windows_NT" ]] && BINARY_NAME="filemind.exe"
+BINARY_PATH="target/${BUILD_MODE}/${BINARY_NAME}"
+[[ ! -f "${BINARY_PATH}" ]] && log_error "Binary not found at ${BINARY_PATH}"
 
-    if [[ ! -f "${binary_path}" ]]; then
-        log_error "Binary not found at ${binary_path}"
-        exit 1
-    fi
+# ---------------------------------------------------------------------------
+# 2. Fetch models + ONNX Runtime into the output data dir
+# ---------------------------------------------------------------------------
+if [[ -f "scripts/fetch_models.sh" ]]; then
+    log_info "Fetching embedding models into ${DATA_DIR}..."
+    bash scripts/fetch_models.sh --data-dir "${DATA_DIR}"
+else
+    log_error "fetch_models.sh not found"
+fi
 
-    # Clean and create output directory
-    rm -rf "${OUTPUT_DIR}"
-    mkdir -p "${OUTPUT_DIR}"
+if [[ -f "scripts/fetch_onnxruntime.sh" ]]; then
+    log_info "Fetching ONNX Runtime shared library into ${DATA_DIR}..."
+    bash scripts/fetch_onnxruntime.sh --data-dir "${DATA_DIR}"
+else
+    log_warn "fetch_onnxruntime.sh not found. onnxruntime shared library will be missing."
+fi
 
-    # Copy binary
-    log_info "Copying binary..."
-    cp "${binary_path}" "${OUTPUT_DIR}/"
+# ---------------------------------------------------------------------------
+# 3. Assemble output directory
+# ---------------------------------------------------------------------------
+rm -rf "${OUTPUT_DIR}"
+mkdir -p "${OUTPUT_DIR}"
 
-    # Create portable.flag
-    log_info "Creating portable.flag..."
-    touch "${OUTPUT_DIR}/portable.flag"
+log_info "Copying binary..."
+cp "${BINARY_PATH}" "${OUTPUT_DIR}/${BINARY_NAME}"
 
-    # Create data directory structure
-    log_info "Creating data directory structure..."
-    mkdir -p "${OUTPUT_DIR}/data/models"
-    mkdir -p "${OUTPUT_DIR}/data/logs"
+if [[ "${PLATFORM_LIB:-}" == "" ]]; then
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT) RUNTIME_DLL="${DATA_DIR}/runtime/onnxruntime.dll" ;;
+        *)                               RUNTIME_DLL="${DATA_DIR}/runtime/libonnxruntime.so.1" ;;
+    esac
+else
+    RUNTIME_DLL="${PLATFORM_LIB}"
+fi
 
-    # Create default config.toml
-    log_info "Creating default config.toml..."
-    cat > "${OUTPUT_DIR}/data/config.toml" <<EOF
+if [[ -f "${RUNTIME_DLL}" ]]; then
+    log_info "Copying onnxruntime shared library..."
+    cp "${RUNTIME_DLL}" "${OUTPUT_DIR}/onnxruntime.dll"
+else
+    log_error "onnxruntime shared library not found at ${RUNTIME_DLL}"
+fi
+
+log_info "Creating portable.flag..."
+touch "${OUTPUT_DIR}/portable.flag"
+
+log_info "Verifying models and manifest (fetched into ${DATA_DIR}/models)..."
+[[ -f "${DATA_DIR}/models/manifest.json" ]] || log_error "manifest.json not found in ${DATA_DIR}/models"
+for profile in standard lite; do
+    [[ -d "${DATA_DIR}/models/${profile}" ]] || log_error "Model profile directory missing: ${DATA_DIR}/models/${profile}"
+done
+
+mkdir -p "${DATA_DIR}/logs"
+
+# ---------------------------------------------------------------------------
+# 4. Default config.toml
+# ---------------------------------------------------------------------------
+log_info "Creating default config.toml..."
+cat > "${DATA_DIR}/config.toml" <<EOF
 # FileMind Configuration
 # This file is auto-generated. Edit via Settings UI.
 
@@ -114,23 +150,13 @@ battery_throttle = true
 memory_limit_mb = 450
 EOF
 
-    # Fetch default model if script exists
-    if [[ -f "scripts/fetch_default_model.sh" ]]; then
-        log_info "Fetching default model..."
-        bash scripts/fetch_default_model.sh --data-dir "${OUTPUT_DIR}/data"
-    else
-        log_warn "Model fetch script not found. Model will be downloaded on first run."
-    fi
-
-    # Copy frontend assets (if needed for Tauri sidecar)
-    if [[ -d "src-tauri/target/release/bundle" ]]; then
-        log_info "Copying Tauri bundle assets..."
-        cp -r src-tauri/target/release/bundle/* "${OUTPUT_DIR}/" 2>/dev/null || true
-    fi
-
-    # Create README for portable users
-    log_info "Creating portable README..."
-    cat > "${OUTPUT_DIR}/README_PORTABLE.txt" <<EOF
+# ---------------------------------------------------------------------------
+# 5. Portable README
+# ---------------------------------------------------------------------------
+log_info "Creating portable README..."
+VERSION="$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)"
+BUILD_DATE="$(date -u +"%Y-%m-%d")"
+cat > "${OUTPUT_DIR}/README_PORTABLE.txt" <<EOF
 FileMind Portable Edition
 =========================
 
@@ -145,9 +171,10 @@ QUICK START:
 PORTABLE MODE:
 - Enabled automatically by portable.flag file
 - Database: ./data/filemind.db
-- Models: ./data/models/
+- Models: ./data/models/  (Standard + Lite, see manifest.json)
 - Config: ./data/config.toml
 - Logs: ./data/logs/
+- Runtime: onnxruntime.dll (shipped alongside filemind.exe)
 
 COPY TO USB:
 - Copy this entire folder to any USB drive
@@ -155,9 +182,8 @@ COPY TO USB:
 - Paths resolve automatically via volume IDs
 
 MODEL PROFILES:
-- Lite: Fast, low RAM (~8 MB model)
-- Standard: Balanced (~23 MB model, default)
-- Pro: Best quality (~130 MB model, requires download)
+- Lite:    Fast, low RAM (minishlab/potion-base-4M model2vec)
+- Standard: Balanced (Xenova/bge-small-en-v1.5 INT8 ONNX, default)
 
 SETTINGS:
 - Access via gear icon or Settings in sidebar
@@ -166,31 +192,32 @@ SETTINGS:
 TROUBLESHOOTING:
 - "ML Not Initialized": Click "Initialize ML" in header
 - High memory: Switch to Lite profile in Settings
-- Permission errors: Run from writable location (not read-only USB)
+- Permission errors: Run from a writable location (not read-only USB)
 
 LICENSE: MIT OR Apache-2.0
-VERSION: $(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)
-BUILD DATE: $(date -u +"%Y-%m-%d")
+VERSION: ${VERSION}
+BUILD DATE: ${BUILD_DATE}
 EOF
 
-    # Calculate bundle size
-    local bundle_size
-    bundle_size=$(du -sh "${OUTPUT_DIR}" | cut -f1)
-    log_info "Bundle size: ${bundle_size}"
+# ---------------------------------------------------------------------------
+# 6. Bundle size report
+# ---------------------------------------------------------------------------
+BUNDLE_SIZE="$(du -sh "${OUTPUT_DIR}" | cut -f1)"
+BUNDLE_BYTES="$(find "${OUTPUT_DIR}" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print s+0}' || echo 0)"
+BUNDLE_MB="$(awk -v b="${BUNDLE_BYTES}" 'BEGIN {printf "%.1f", b / 1000000}')"
 
-    # Verify structure
-    log_info "Verifying portable structure..."
-    find "${OUTPUT_DIR}" -type f | head -20
+echo ""
+echo "=========================================="
+echo "  Portable package created"
+echo "  Location: ${OUTPUT_DIR}"
+echo "  Size: ${BUNDLE_MB} MB (budget <= 200 MB)"
+echo "=========================================="
+find "${OUTPUT_DIR}" -type f | head -30
 
-    echo ""
-    echo "=========================================="
-    echo "  ✅ Portable package created!"
-    echo "  Location: ${OUTPUT_DIR}"
-    echo "  Size: ${bundle_size}"
-    echo "=========================================="
-    echo ""
-    echo "To test: cd ${OUTPUT_DIR} && ./filemind"
-    echo "To distribute: zip -r filemind-portable.zip ${OUTPUT_DIR}"
-}
+if [[ "${BUNDLE_MB}" =~ ^[0-9.]+$ ]] && awk -v m="${BUNDLE_MB}" 'BEGIN {exit !(m > 200)}'; then
+    log_warn "Bundle size ${BUNDLE_MB} MB exceeds the 200 MB portable budget"
+fi
 
-main "$@"
+echo ""
+echo "Next: ./scripts/verify_portable_build.sh -portable-dir ${OUTPUT_DIR}"
+echo "To test: cd ${OUTPUT_DIR} && ./filemind"
