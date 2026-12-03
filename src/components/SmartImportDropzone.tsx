@@ -66,7 +66,7 @@ export function SmartImportDropzone({ onFilesDrop }: SmartImportDropzoneProps) {
       >
         <Plus className="w-4 h-4 mr-1" /> Browse Files
       </button>
-      <input type="file" multiple hidden onChange={handleInputChange} />
+      <input ref={fileInput} type="file" multiple hidden onChange={handleInputChange} />
       <p className="mt-4 text-xs text-muted-foreground flex items-center justify-center gap-1">
         <Clock className="w-3 h-3" /> Last import: never
       </p>

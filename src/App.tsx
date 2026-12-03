@@ -10,10 +10,13 @@ import { useClustersStore } from './stores'
 import { useHistoryStore } from './stores'
 import { useTriageStore } from './stores'
 import { useDiagnosticsStore } from './stores'
+import { useFileInspectorStore } from './stores'
+import { executeActionPlan, rollbackAction } from './hooks/useTauriApi'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { MlDegradationBanner } from './components/MlDegradationBanner'
 import { DiagnosticsPanel } from './components/DiagnosticsPanel'
 import { SmartImportView } from './components/SmartImportView'
+import { FileInspectorCard } from './components/FileInspectorCard'
 import type { WatchedFolder, SearchResult, DuplicateGroup, StorageStats, ClusterInfo, ActionHistoryEntry, Settings as SettingsType, MlPipelineStatus, TriageFolder, TriageSuggestion, TriageAction, UpdateSettingsRequest, MlReindexResult } from './types/tauri'
 
 const navItems = [
@@ -27,7 +30,7 @@ const navItems = [
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ] as const
 
-type ViewId = typeof navItems[number]['id']
+type ViewId = typeof navItems[number]['id'] | 'search'
 type SearchMode = 'hybrid' | 'semantic' | 'keyword'
 
 function Sidebar({ activeView, onViewChange }: { activeView: ViewId; onViewChange: (view: ViewId) => void }) {
@@ -95,13 +98,14 @@ function SearchBar({ onSearch, mode, onModeChange }: { onSearch: (query: string)
   )
 }
 
-function Header({ onSearch, mode, onModeChange, mlStatus, onInitMl, onReindex }: { 
+function Header({ onSearch, mode, onModeChange, mlStatus, onInitMl, onReindex, onOpenSettings }: { 
   onSearch: (query: string) => void
   mode: SearchMode
   onModeChange: (mode: SearchMode) => void
   mlStatus: MlPipelineStatus | null
   onInitMl: () => void
   onReindex: () => void
+  onOpenSettings: () => void
 }) {
   return (
     <header className="h-14 bg-card border-b border-border flex items-center justify-between px-4">
@@ -119,7 +123,7 @@ function Header({ onSearch, mode, onModeChange, mlStatus, onInitMl, onReindex }:
         <button onClick={onReindex} disabled={!mlStatus?.initialized} className="px-3 py-1 bg-secondary text-secondary-foreground rounded text-sm hover:bg-secondary/90 disabled:opacity-50">
           <RefreshCw className="w-4 h-4 mr-1" /> Re-index
         </button>
-        <button className="p-2 rounded-lg hover:bg-accent transition-colors" title="Settings">
+        <button onClick={onOpenSettings} className="p-2 rounded-lg hover:bg-accent transition-colors" title="Settings">
           <SettingsIcon className="w-5 h-5 text-muted-foreground" />
         </button>
       </div>
@@ -261,6 +265,7 @@ function SearchView({ query, mode, onModeChange, onSearch, results, loading, err
   loading: boolean
   error: string | null
 }) {
+  const { selectedFile, selectFile } = useFileInspectorStore()
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="p-4 border-b border-border">
@@ -274,52 +279,65 @@ function SearchView({ query, mode, onModeChange, onSearch, results, loading, err
         )}
       </div>
       
-      <div className="flex-1 overflow-y-auto p-4">
-        {loading ? (
-          <div className="text-center py-12 text-muted-foreground">Searching...</div>
-        ) : query && results.length === 0 ? (
-          <div className="text-center text-muted-foreground py-12">
-            <Search className="w-12 h-12 mx-auto mb-4 opacity-50" />
-            <p>No results found for "{query}"</p>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {results.map((result, i) => (
-              <div key={i} className="p-3 bg-card border border-border rounded-lg hover:bg-accent/50 transition-colors cursor-pointer">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium truncate">{result.name}</p>
-                    <p className="text-xs text-muted-foreground truncate">{result.path}</p>
-                    <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
-                      <span>{formatBytes(result.size)}</span>
-                      {result.extension && <span>• .{result.extension}</span>}
-                      <span>• Modified: {new Date(result.modified).toLocaleString()}</span>
-                      {result.category && <span>• {result.category}</span>}
-                    </div>
-                    {result.tags.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-2">
-                        {result.tags.map(tag => (
-                          <span key={tag} className="px-2 py-0.5 bg-primary/10 text-primary text-xs rounded">{tag}</span>
-                        ))}
+      <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 overflow-y-auto p-4">
+          {loading ? (
+            <div className="text-center py-12 text-muted-foreground">Searching...</div>
+          ) : query && results.length === 0 ? (
+            <div className="text-center text-muted-foreground py-12">
+              <Search className="w-12 h-12 mx-auto mb-4 opacity-50" />
+              <p>No results found for "{query}"</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {results.map((result, i) => (
+                <div
+                  key={result.file_id || i}
+                  onClick={() => selectFile(result)}
+                  className={`p-3 bg-card border rounded-lg hover:bg-accent/50 transition-colors cursor-pointer ${
+                    selectedFile?.file_id === result.file_id ? 'border-primary bg-primary/5' : 'border-border'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium truncate">{result.name}</p>
+                      <p className="text-xs text-muted-foreground truncate">{result.path}</p>
+                      <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
+                        <span>{formatBytes(result.size)}</span>
+                        {result.extension && <span>• .{result.extension}</span>}
+                        <span>• Modified: {new Date(result.modified).toLocaleString()}</span>
+                        {result.category && <span>• {result.category}</span>}
                       </div>
-                    )}
-                    {result.summary && (
-                      <p className="text-sm text-muted-foreground mt-2 line-clamp-2">{result.summary}</p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 text-right">
-                    <span className="px-2 py-0.5 bg-muted rounded text-xs font-mono">
-                      Score: {result.score.toFixed(3)}
-                    </span>
-                    {result.is_duplicate && (
-                      <span className="px-2 py-0.5 bg-destructive/10 text-destructive text-xs rounded flex items-center gap-1">
-                        <Copy className="w-3 h-3" /> Duplicate
+                      {result.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-2">
+                          {result.tags.map(tag => (
+                            <span key={tag} className="px-2 py-0.5 bg-primary/10 text-primary text-xs rounded">{tag}</span>
+                          ))}
+                        </div>
+                      )}
+                      {result.summary && (
+                        <p className="text-sm text-muted-foreground mt-2 line-clamp-2">{result.summary}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-right">
+                      <span className="px-2 py-0.5 bg-muted rounded text-xs font-mono">
+                        Score: {result.score.toFixed(3)}
                       </span>
-                    )}
+                      {result.is_duplicate && (
+                        <span className="px-2 py-0.5 bg-destructive/10 text-destructive text-xs rounded flex items-center gap-1">
+                          <Copy className="w-3 h-3" /> Duplicate
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+        </div>
+        {selectedFile && (
+          <div className="w-1/2 border-l border-border overflow-y-auto p-4">
+            <FileInspectorCard file={selectedFile} />
           </div>
         )}
       </div>
@@ -333,6 +351,28 @@ function DuplicatesView({ groups, loading, error, onRefresh }: {
   error: string | null
   onRefresh: () => void
 }) {
+  const [removingPath, setRemovingPath] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const handleRemoveDuplicate = async (path: string) => {
+    setRemovingPath(path)
+    setActionError(null)
+    try {
+      await executeActionPlan(
+        {
+          operations: [{ op_type: 'delete', source_path: path, reason: 'Remove duplicate to OS Trash' }],
+          mode: 'move',
+        },
+        false
+      )
+      onRefresh()
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setRemovingPath(null)
+    }
+  }
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="p-4 border-b border-border flex items-center justify-between">
@@ -342,9 +382,9 @@ function DuplicatesView({ groups, loading, error, onRefresh }: {
         </button>
       </div>
       
-      {error && (
+      {(error || actionError) && (
         <div className="mx-4 mb-4 p-3 bg-destructive/10 border border-destructive/20 rounded text-sm text-destructive">
-          {error}
+          {actionError || error}
         </div>
       )}
       
@@ -390,8 +430,12 @@ function DuplicatesView({ groups, loading, error, onRefresh }: {
                           </span>
                         )}
                         {!file.is_keeper && (
-                          <button className="px-2 py-1 bg-destructive/10 text-destructive rounded text-xs hover:bg-destructive/20">
-                            Remove
+                          <button
+                            onClick={() => handleRemoveDuplicate(file.path)}
+                            disabled={removingPath === file.path}
+                            className="px-2 py-1 bg-destructive/10 text-destructive rounded text-xs hover:bg-destructive/20 disabled:opacity-50"
+                          >
+                            {removingPath === file.path ? 'Removing...' : 'Remove'}
                           </button>
                         )}
                       </div>
@@ -504,11 +548,12 @@ function StatCard({ label, value, icon }: { label: string; value: string; icon: 
   )
 }
 
-function ClustersView({ clusters, loading, error, onRefresh }: {
+function ClustersView({ clusters, loading, error, onRefresh, onExplore }: {
   clusters: ClusterInfo[]
   loading: boolean
   error: string | null
   onRefresh: () => void
+  onExplore: (cluster: ClusterInfo) => void
 }) {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -548,7 +593,7 @@ function ClustersView({ clusters, loading, error, onRefresh }: {
                     <span key={j} className="px-2 py-0.5 bg-secondary rounded text-xs">{keyword}</span>
                   ))}
                 </div>
-                <button className="w-full px-3 py-1 bg-primary text-primary-foreground rounded text-sm hover:bg-primary/90">
+                <button onClick={() => onExplore(cluster)} className="w-full px-3 py-1 bg-primary text-primary-foreground rounded text-sm hover:bg-primary/90">
                   Explore
                 </button>
               </div>
@@ -566,6 +611,22 @@ function HistoryView({ history, loading, error, onRefresh }: {
   error: string | null
   onRefresh: () => void
 }) {
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null)
+  const [rollbackError, setRollbackError] = useState<string | null>(null)
+
+  const handleRollback = async (txId: string) => {
+    setRollingBackId(txId)
+    setRollbackError(null)
+    try {
+      await rollbackAction(txId)
+      onRefresh()
+    } catch (e) {
+      setRollbackError(String(e))
+    } finally {
+      setRollingBackId(null)
+    }
+  }
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="p-4 border-b border-border flex items-center justify-between">
@@ -575,9 +636,9 @@ function HistoryView({ history, loading, error, onRefresh }: {
         </button>
       </div>
       
-      {error && (
+      {(error || rollbackError) && (
         <div className="mx-4 mb-4 p-3 bg-destructive/10 border border-destructive/20 rounded text-sm text-destructive">
-          {error}
+          {rollbackError || error}
         </div>
       )}
       
@@ -592,21 +653,32 @@ function HistoryView({ history, loading, error, onRefresh }: {
         ) : (
           <div className="space-y-2">
             {history.map((entry, i) => (
-              <div key={i} className="p-3 bg-card border border-border rounded-lg">
-                <div className="flex items-center justify-between">
+              <div key={entry.tx_id || i} className="p-3 bg-card border border-border rounded-lg">
+                <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="font-medium">{entry.summary}</p>
                     <p className="text-xs text-muted-foreground">
                       {entry.operation_count} operations • {new Date(entry.timestamp).toLocaleString()}
                     </p>
                   </div>
-                  <span className={`px-2 py-0.5 rounded text-xs ${
-                    entry.status === 'completed' ? 'bg-green-100 text-green-800' :
-                    entry.status === 'rolled_back' ? 'bg-yellow-100 text-yellow-800' :
-                    'bg-red-100 text-red-800'
-                  }`}>
-                    {entry.status}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded text-xs ${
+                      entry.status === 'completed' ? 'bg-green-100 text-green-800' :
+                      entry.status === 'rolled_back' ? 'bg-yellow-100 text-yellow-800' :
+                      'bg-red-100 text-red-800'
+                    }`}>
+                      {entry.status}
+                    </span>
+                    {entry.status === 'completed' && (
+                      <button
+                        onClick={() => handleRollback(entry.tx_id)}
+                        disabled={rollingBackId === entry.tx_id}
+                        className="px-2 py-1 bg-secondary text-secondary-foreground rounded text-xs hover:bg-secondary/90 disabled:opacity-50"
+                      >
+                        {rollingBackId === entry.tx_id ? 'Rolling back...' : 'Rollback'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}
@@ -943,6 +1015,20 @@ function SettingsView({
   settingsTab: 'general' | 'diagnostics'
   onSettingsTabChange: (tab: 'general' | 'diagnostics') => void
 }) {
+  const [modelProfile, setModelProfile] = useState(settings?.model_profile || 'standard')
+  const [ocrEnabled, setOcrEnabled] = useState(settings?.ocr_enabled || false)
+  const [llmEndpoint, setLlmEndpoint] = useState(settings?.local_llm_endpoint || '')
+  const [excludedFolders, setExcludedFolders] = useState(settings?.excluded_folders?.join('\n') || '')
+
+  useEffect(() => {
+    if (settings) {
+      setModelProfile(settings.model_profile || 'standard')
+      setOcrEnabled(settings.ocr_enabled || false)
+      setLlmEndpoint(settings.local_llm_endpoint || '')
+      setExcludedFolders(settings.excluded_folders?.join('\n') || '')
+    }
+  }, [settings])
+
   const tabClass = (tab: 'general' | 'diagnostics') =>
     `px-3 py-2 rounded-sm text-sm font-medium transition-colors ${
       settingsTab === tab
@@ -969,11 +1055,6 @@ function SettingsView({
       </div>
     )
   }
-  
-  const [modelProfile, setModelProfile] = useState(settings?.model_profile || 'standard')
-  const [ocrEnabled, setOcrEnabled] = useState(settings?.ocr_enabled || false)
-  const [llmEndpoint, setLlmEndpoint] = useState(settings?.local_llm_endpoint || '')
-  const [excludedFolders, setExcludedFolders] = useState(settings?.excluded_folders?.join('\n') || '')
   
   const handleSave = async () => {
     await onSave({
@@ -1108,7 +1189,7 @@ function RenderView({
   // Storage
   storageStats, storageLoading, storageError, onRefreshStorage,
   // Clusters
-  clusters, clustersLoading, clustersError, onRefreshClusters,
+  clusters, clustersLoading, clustersError, onRefreshClusters, onExploreCluster,
   // History
   history, historyLoading, historyError, onRefreshHistory,
   // Settings
@@ -1152,6 +1233,7 @@ function RenderView({
   clustersLoading: boolean
   clustersError: string | null
   onRefreshClusters: () => void
+  onExploreCluster: (cluster: ClusterInfo) => void
   // History
   history: ActionHistoryEntry[]
   historyLoading: boolean
@@ -1199,6 +1281,7 @@ function RenderView({
           loading={clustersLoading}
           error={clustersError}
           onRefresh={onRefreshClusters}
+          onExplore={onExploreCluster}
         />
       )
     case 'storage':
@@ -1333,7 +1416,13 @@ export default function App() {
   
   const handleSearch = (query: string) => {
     setSearchQuery(query)
+    setActiveView('search' as ViewId)
     doSearch()
+  }
+
+  const handleExploreCluster = (cluster: ClusterInfo) => {
+    const q = cluster.keywords.slice(0, 3).join(' ') || cluster.label
+    handleSearch(q)
   }
   
   return (
@@ -1347,6 +1436,7 @@ export default function App() {
           mlStatus={mlStatus}
           onInitMl={initPipeline}
           onReindex={reindex}
+          onOpenSettings={() => setActiveView('settings')}
         />
         <MlDegradationBanner
           mlStatus={mlStatus}
@@ -1403,6 +1493,7 @@ export default function App() {
             clustersLoading={clustersLoading}
             clustersError={clustersError}
             onRefreshClusters={fetchClusters}
+            onExploreCluster={handleExploreCluster}
             // History
             history={history}
             historyLoading={historyLoading}

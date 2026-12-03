@@ -209,15 +209,13 @@ export function DryRunModal({ open, onClose }: DryRunModalProps) {
             >
               <Play className="w-4 h-4" /> Run Dry Run
             </button>
-            {!isShortcut && (
-              <button
-                onClick={handleExecute}
-                disabled={executing || !dryRun}
-                className="px-4 py-2 bg-primary text-primary-foreground rounded text-sm flex items-center gap-2 disabled:opacity-60 hover:bg-primary/90"
-              >
-                <Move className="w-4 h-4" /> Execute Plan
-              </button>
-            )}
+            <button
+              onClick={handleExecute}
+              disabled={executing || !dryRun}
+              className="px-4 py-2 bg-primary text-primary-foreground rounded text-sm flex items-center gap-2 disabled:opacity-60 hover:bg-primary/90"
+            >
+              <Move className="w-4 h-4" /> Execute Plan
+            </button>
             {executing && (
               <span className="px-4 py-2 text-sm text-muted-foreground flex items-center gap-2">
                 <Play className="w-4 h-4 animate-spin" /> Applying…

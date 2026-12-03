@@ -153,6 +153,25 @@ static ORT_ENV: std::sync::OnceLock<Environment> = std::sync::OnceLock::new();
 #[cfg(feature = "ort-runtime")]
 fn get_ort_env(disable_telemetry: bool) -> &'static Environment {
     ORT_ENV.get_or_init(|| {
+        if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+            let lib_name = if cfg!(target_os = "windows") {
+                "onnxruntime.dll"
+            } else if cfg!(target_os = "macos") {
+                "libonnxruntime.dylib"
+            } else {
+                "libonnxruntime.so"
+            };
+            let mut candidates = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    candidates.push(parent.join(lib_name));
+                }
+            }
+            candidates.push(PathBuf::from("data").join("runtime").join(lib_name));
+            if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+                std::env::set_var("ORT_DYLIB_PATH", &found);
+            }
+        }
         let mut builder = ort::init().with_name("filemind");
         if disable_telemetry {
             builder = builder.with_telemetry(false);
@@ -570,12 +589,42 @@ impl EmbeddingModel for Embedder {
 
 /// Resolve model directory path
 fn resolve_model_dir(config: &EmbeddingConfig) -> PathBuf {
-    config.model_dir.clone().unwrap_or_else(|| {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("filemind")
-            .join("models")
-    })
+    let has_models = |dir: &Path| {
+        dir.join("standard").join("model.onnx").exists()
+            || dir.join("lite").join("model.safetensors").exists()
+            || dir.join("model.onnx").exists()
+    };
+
+    if let Some(ref dir) = config.model_dir {
+        if has_models(dir) {
+            return dir.clone();
+        }
+    }
+
+    let default_dir = dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("filemind")
+        .join("models");
+    if has_models(&default_dir) {
+        return default_dir;
+    }
+
+    // Fallback to workspace/portable ./data/models when running in dev or alongside data/
+    let local_data_models = PathBuf::from("data").join("models");
+    if has_models(&local_data_models) {
+        return local_data_models;
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let exe_models = parent.join("data").join("models");
+            if has_models(&exe_models) {
+                return exe_models;
+            }
+        }
+    }
+
+    config.model_dir.clone().unwrap_or(default_dir)
 }
 
 /// Verify a model file's SHA-256 against the entry in `data/models/manifest.json`.
@@ -680,9 +729,17 @@ impl OrtEmbedder {
         std::fs::create_dir_all(&model_dir).map_err(FileMindError::Io)?;
 
         let model_name = config.ort_model_name.clone();
-        // Canonical portable layout: <model_dir>/model.onnx + <model_dir>/tokenizer.json
-        let onnx_path = model_dir.join("model.onnx");
-        let tokenizer_path = model_dir.join("tokenizer.json");
+        // Canonical portable layout: <model_dir>/standard/{model.onnx,tokenizer.json}
+        // with fallback to <model_dir>/{model.onnx,tokenizer.json}.
+        let standard_dir = model_dir.join("standard");
+        let (onnx_path, tokenizer_path) = if standard_dir.join("model.onnx").exists() {
+            (
+                standard_dir.join("model.onnx"),
+                standard_dir.join("tokenizer.json"),
+            )
+        } else {
+            (model_dir.join("model.onnx"), model_dir.join("tokenizer.json"))
+        };
 
         if !onnx_path.exists() || !tokenizer_path.exists() {
             error!(

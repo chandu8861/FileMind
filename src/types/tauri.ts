@@ -107,7 +107,7 @@ export interface FolderRecommendation {
 }
 
 export interface ActionOperation {
-  op_type: 'move' | 'rename' | 'delete' | 'create_shortcut';
+  op_type: 'move' | 'rename' | 'delete' | 'create_shortcut' | 'open_file' | 'reveal_in_explorer';
   source_path: string;
   target_path?: string;
   reason: string;

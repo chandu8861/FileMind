@@ -6,11 +6,12 @@ import { DryRunModal } from './DryRunModal'
 import { useDryRunStore } from '../stores'
 import type { SearchResult } from '../types/tauri'
 
+let nextImportId = -1
 function toSearchResult(file: File): SearchResult {
   const parts = file.name.split('.')
   const extension = parts.length > 1 ? parts[parts.length - 1] : undefined
   return {
-    file_id: Date.now() + Math.random(),
+    file_id: nextImportId--,
     path: file.webkitRelativePath || file.name,
     name: file.name,
     size: file.size,
@@ -31,19 +32,27 @@ export function SmartImportView({ onImportComplete }: SmartImportViewProps = {})
   const [selectedFile, setSelectedFile] = useState<SearchResult | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
 
-  const { mode, reset } = useDryRunStore()
+  const { mode, setPlan, reset } = useDryRunStore()
 
   const handleFilesDrop = useCallback((fileList: FileList | null) => {
-    if (!fileList) return
+    if (!fileList || fileList.length === 0) return
     const next = Array.from(fileList).map(toSearchResult)
     setFiles(current => {
       const merged = [...current, ...next]
       setSelectedFile(merged[0])
+      setPlan(
+        merged.map(f => ({
+          op_type: mode === 'shortcut' ? 'create_shortcut' : 'move',
+          source_path: f.path,
+          target_path: f.name,
+          reason: mode === 'shortcut' ? 'Smart Import virtual reference' : 'Smart Import organization',
+        }))
+      )
       setModalOpen(true)
       return merged
     })
     onImportComplete?.(next.length)
-  }, [onImportComplete])
+  }, [mode, onImportComplete, setPlan])
 
   const handleSelect = useCallback((file: SearchResult) => {
     setSelectedFile(file)

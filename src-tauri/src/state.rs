@@ -60,8 +60,12 @@ impl AppState {
         let mut pipeline_lock = self.ml_pipeline.write().await;
         if pipeline_lock.is_none() {
             let config = self.config.read().await;
+            let mut model_cfg = config.model.clone();
+            if model_cfg.model_dir.is_none() {
+                model_cfg.model_dir = Some(self.paths.models_dir.clone());
+            }
             let pipeline: MlPipeline<Embedder> =
-                MlPipeline::<Embedder>::new_with_config(&config.model)
+                MlPipeline::<Embedder>::new_with_config(&model_cfg)
                     .await
                     .map_err(|e| e.to_string())?;
             *pipeline_lock = Some(Arc::new(pipeline));

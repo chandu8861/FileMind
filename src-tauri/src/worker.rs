@@ -74,13 +74,19 @@ async fn check_resources(state: &AppState) -> Result<(), Box<dyn std::error::Err
 
     let total_mem = sys.total_memory();
     let used_mem = sys.used_memory();
-    let usage_percent = (used_mem as f64 / total_mem as f64) * 100.0;
+    let usage_percent = (used_mem as f64 / total_mem.max(1) as f64) * 100.0;
 
-    // Check if we're on battery (Windows/macOS/Linux have different APIs)
-    // For now, we'll use a simple memory threshold
+    // Measure this process's own RSS (not system-wide used_memory)
+    let current_rss_mb = sysinfo::get_current_pid()
+        .ok()
+        .and_then(|pid| {
+            sys.refresh_process(pid);
+            sys.process(pid).map(|p| p.memory() / 1024 / 1024)
+        })
+        .unwrap_or(0);
+
     let config = state.config.read().await;
     let memory_limit_mb = config.resource_governor.max_rss_mb.unwrap_or(500);
-    let current_rss_mb = used_mem / 1024 / 1024;
 
     if current_rss_mb > memory_limit_mb {
         warn!(

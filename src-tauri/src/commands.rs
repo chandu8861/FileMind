@@ -1518,6 +1518,12 @@ pub async fn execute_action_plan(
                 from: std::path::PathBuf::from(&op.source_path),
                 to: std::path::PathBuf::from(op.target_path.as_deref().unwrap_or("")),
             },
+            "open_file" => filemind_actions::ActionType::OpenFile {
+                path: std::path::PathBuf::from(&op.source_path),
+            },
+            "reveal_in_explorer" => filemind_actions::ActionType::RevealInExplorer {
+                path: std::path::PathBuf::from(&op.source_path),
+            },
             _ => continue,
         };
         let step = filemind_actions::ActionStep::new(action_type, op.reason.clone());

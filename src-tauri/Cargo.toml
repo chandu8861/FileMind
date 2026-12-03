@@ -37,5 +37,8 @@ filemind-extract = { path = "../crates/filemind-extract" }
 filemind-ml = { path = "../crates/filemind-ml", features = ["ort-runtime"] }
 filemind-actions = { path = "../crates/filemind-actions" }
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }

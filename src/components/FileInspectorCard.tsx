@@ -1,6 +1,7 @@
 import { useEffect, useCallback } from 'react'
 import { Copy, Link, ExternalLink, File, Folder, Play } from 'lucide-react'
 import { useFileInspectorStore } from '../stores'
+import { openFileInOs, revealInOsExplorer } from '../hooks/useTauriApi'
 import type { SearchResult, FolderRecommendation } from '../types/tauri'
 
 interface FileInspectorCardProps {
@@ -125,7 +126,7 @@ export function FileInspectorCard({ file }: FileInspectorCardProps) {
   const selectedId = file?.file_id ?? null
 
   useEffect(() => {
-    if (selectedId === null) return
+    if (selectedId === null || selectedId <= 0) return
     // Only fetch when we have no data yet; `selectFile` clears the store when the
     // user picks a different file, so a real selection still triggers a reload.
     if (links.length === 0) loadLinks(selectedId)
@@ -140,6 +141,16 @@ export function FileInspectorCard({ file }: FileInspectorCardProps) {
   const handleCopySummary = useCallback(() => {
     if (!file) return
     navigator.clipboard.writeText(`${file.name}\n${file.path}\n${formatBytes(file.size)}`)
+  }, [file])
+
+  const handleOpenFile = useCallback(() => {
+    if (!file) return
+    openFileInOs(file.path).catch(() => {})
+  }, [file])
+
+  const handleRevealInExplorer = useCallback(() => {
+    if (!file) return
+    revealInOsExplorer(file.path).catch(() => {})
   }, [file])
 
   if (!file) {
@@ -174,10 +185,10 @@ export function FileInspectorCard({ file }: FileInspectorCardProps) {
           </div>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <button className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm flex items-center gap-1 hover:bg-secondary/90">
+          <button onClick={handleOpenFile} className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm flex items-center gap-1 hover:bg-secondary/90">
             <Play className="w-3 h-3" /> Open File
           </button>
-          <button className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm flex items-center gap-1 hover:bg-secondary/90">
+          <button onClick={handleRevealInExplorer} className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm flex items-center gap-1 hover:bg-secondary/90">
             <ExternalLink className="w-3 h-3" /> Reveal in Explorer
           </button>
           <button onClick={handleCopyPath} className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm flex items-center gap-1 hover:bg-secondary/90">

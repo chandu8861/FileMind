@@ -74,16 +74,16 @@ export async function getClusters(): Promise<ClusterInfo[]> {
 
 // Recommendations
 export async function getFolderRecommendations(fileId: number): Promise<FolderRecommendation[]> {
-  return invoke('get_folder_recommendations', { file_id: fileId });
+  return invoke('get_folder_recommendations', { fileId });
 }
 
 // Actions
 export async function executeActionPlan(plan: ActionPlanRequest, dryRun: boolean): Promise<DryRunResponse> {
-  return invoke('execute_action_plan', { plan, dry_run: dryRun });
+  return invoke('execute_action_plan', { plan, dryRun });
 }
 
 export async function rollbackAction(txId: string): Promise<void> {
-  return invoke('rollback_action', { tx_id: txId });
+  return invoke('rollback_action', { txId });
 }
 
 export async function getActionHistory(limit?: number): Promise<ActionHistoryEntry[]> {
@@ -118,11 +118,11 @@ export async function reindexWithMl(): Promise<MlReindexResult> {
 
 // Triage
 export async function getMessyFolders(minFileCount?: number, minScore?: number): Promise<TriageFolder[]> {
-  return invoke('get_messy_folders', { min_file_count: minFileCount, min_score: minScore });
+  return invoke('get_messy_folders', { minFileCount, minScore });
 }
 
 export async function getTriageSuggestions(folderPath: string): Promise<TriageSuggestion[]> {
-  return invoke('get_triage_suggestions', { folder_path: folderPath });
+  return invoke('get_triage_suggestions', { folderPath });
 }
 
 export async function executeTriagePlan(actions: TriageAction[]): Promise<void> {
@@ -152,10 +152,35 @@ export async function exportDiagnosticBundle(): Promise<string> {
 
 // Semantic Links
 export async function getSemanticLinksForFile(fileId: number, limit = 10): Promise<SemanticLink[]> {
-  return invoke('get_semantic_links_for_file', { file_id: fileId, limit });
+  return invoke('get_semantic_links_for_file', { fileId, limit });
 }
 
 // Folder Recommendations & User Feedback
 export async function recordUserFeedback(feedback: UserFeedback): Promise<UserFeedbackResult> {
-  return invoke('record_user_feedback', feedback as unknown as Record<string, unknown>)
+  return invoke('record_user_feedback', {
+    fileId: feedback.file_id,
+    actionType: feedback.action,
+    predictedTarget: null,
+    chosenTarget: feedback.folder_path ?? '',
+  });
+}
+
+export async function openFileInOs(path: string): Promise<void> {
+  await executeActionPlan(
+    {
+      operations: [{ op_type: 'open_file', source_path: path, reason: 'Open file from UI' }],
+      mode: 'move',
+    },
+    false
+  );
+}
+
+export async function revealInOsExplorer(path: string): Promise<void> {
+  await executeActionPlan(
+    {
+      operations: [{ op_type: 'reveal_in_explorer', source_path: path, reason: 'Reveal file from UI' }],
+      mode: 'move',
+    },
+    false
+  );
 }
