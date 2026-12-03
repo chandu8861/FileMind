@@ -26,3 +26,10 @@ libonnxruntime.*
 *.db-shm
 data/runtime/
 
+# OS / temp / log junk
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
