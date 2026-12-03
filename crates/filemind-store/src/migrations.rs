@@ -35,6 +35,7 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
             3 => migration_v3_checkpoint_tables(conn)?,
             4 => migration_v4_chunk_vector_tables(conn)?,
             5 => migration_v5_virtual_folders_semantic_links(conn)?,
+            6 => migration_v6_user_feedback(conn)?,
             _ => {
                 return Err(FileMindError::config(format!(
                     "Unknown migration version: {}",
@@ -254,6 +255,40 @@ fn migration_v5_virtual_folders_semantic_links(conn: &Connection) -> Result<()> 
         [],
     )?;
 
+    Ok(())
+}
+
+/// Migration v6: Rebuild `user_feedback` with strict NOT NULL constraints.
+///
+/// The v1 schema created `user_feedback` with nullable columns. v6 rebuilds the
+/// table so that `action_type`, `chosen_target` and `created_at` are NOT NULL,
+/// matching the `UserFeedbackRepo` contract used by the classifier feedback loop.
+/// Existing rows are preserved (NULL `chosen_target` becomes an empty string and
+/// NULL `created_at` becomes 0).
+fn migration_v6_user_feedback(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS user_feedback_new (
+            id INTEGER PRIMARY KEY,
+            file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
+            action_type TEXT NOT NULL,
+            predicted_target TEXT,
+            chosen_target TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        INSERT INTO user_feedback_new (id, file_id, action_type, predicted_target, chosen_target, created_at)
+        SELECT id, file_id, action_type, predicted_target,
+               COALESCE(chosen_target, ''), COALESCE(created_at, 0)
+        FROM user_feedback;
+
+        DROP TABLE user_feedback;
+        ALTER TABLE user_feedback_new RENAME TO user_feedback;
+
+        CREATE INDEX IF NOT EXISTS idx_user_feedback_file ON user_feedback(file_id);
+        CREATE INDEX IF NOT EXISTS idx_user_feedback_created ON user_feedback(created_at);
+        "#,
+    )?;
     Ok(())
 }
 
@@ -541,5 +576,67 @@ mod tests {
         assert!(tables.contains(&"co_access_edges".to_string()));
         assert!(tables.contains(&"virtual_folders".to_string()));
         assert!(tables.contains(&"action_log".to_string()));
+    }
+
+    #[test]
+    fn test_migration_v6_user_feedback_strict_schema() {
+        use crate::repository::UserFeedbackRepo;
+        use filemind_core::models::UserFeedback;
+
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+
+        // schema_version must be 6
+        let version: i32 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 6);
+
+        // user_feedback columns must enforce NOT NULL on action_type/chosen_target/created_at
+        let notnull: Vec<String> = conn
+            .prepare("PRAGMA table_info(user_feedback)")
+            .unwrap()
+            .query_map([], |row| {
+                let name: String = row.get(1)?;
+                let not_null: i32 = row.get(3)?;
+                Ok((name, not_null))
+            })
+            .unwrap()
+            .collect::<RusqliteResult<Vec<_>>>()
+            .unwrap()
+            .into_iter()
+            .filter(|(_, nn)| *nn == 1)
+            .map(|(n, _)| n)
+            .collect();
+        assert!(notnull.contains(&"action_type".to_string()));
+        assert!(notnull.contains(&"chosen_target".to_string()));
+        assert!(notnull.contains(&"created_at".to_string()));
+
+        // Round-trip through UserFeedbackRepo requires a real file row (FK).
+        conn.execute("INSERT INTO roots (abs_path) VALUES ('/tmp/root')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO files (root_id, rel_path, abs_path, parent_rel_path, filename, size_bytes, mtime_ns, status) \
+             VALUES (1, 'a.txt', '/tmp/root/a.txt', '', 'a.txt', 1, 0, 'discovered')",
+            [],
+        )
+        .unwrap();
+        let fb = UserFeedback {
+            id: 0,
+            file_id: 1,
+            action_type: "move".to_string(),
+            predicted_target: Some("docs".to_string()),
+            chosen_target: "reports".to_string(),
+            created_at: 123,
+        };
+        let id = UserFeedbackRepo::record(&conn, &fb).unwrap();
+        assert!(id > 0);
+        let fetched = UserFeedbackRepo::get_for_file(&conn, 1).unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].chosen_target, "reports");
     }
 }

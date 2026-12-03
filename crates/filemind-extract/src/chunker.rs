@@ -239,14 +239,22 @@ impl Chunker {
             kind,
             "function_item"
                 | "function_definition"
+                | "function_declaration"
                 | "method_definition"
+                | "method_declaration"
+                | "constructor_declaration"
                 | "struct_item"
+                | "struct_specifier"
                 | "class_definition"
+                | "class_declaration"
+                | "class_specifier"
                 | "impl_item"
                 | "enum_item"
+                | "enum_declaration"
                 | "trait_item"
                 | "mod_item"
                 | "module_definition"
+                | "namespace_definition"
                 | "interface_declaration"
                 | "type_declaration"
         ) {
@@ -681,5 +689,44 @@ mod tests {
         let text = "word1 word2 word3 word4 word5";
         let overlap = chunker.get_overlap(text);
         assert!(!overlap.is_empty());
+    }
+
+    /// The structure-aware chunker must split C source along function
+    /// boundaries and never slice a function body away from its signature.
+    #[test]
+    fn test_chunk_code_keeps_function_bodies_intact() {
+        let src = "int alpha(void) {\n  int a = 1;\n  return a + 1;\n}\n\n\
+                   int beta(void) {\n  int c = 3;\n  return c + 1;\n}\n";
+        let content = ExtractedContent {
+            text: src.to_string(),
+            pages: vec![PageContent {
+                page_number: 1,
+                text: src.to_string(),
+                char_count: src.len(),
+            }],
+            metadata: DocumentMetadata::default(),
+            needs_ocr: false,
+        };
+
+        let result = Chunker::default()
+            .chunk_document(&content, Path::new("sample.c"))
+            .unwrap();
+
+        let fn_chunks: Vec<&DocumentChunk> = result
+            .chunks
+            .iter()
+            .filter(|c| c.chunk_type == ChunkType::Function)
+            .collect();
+        assert_eq!(fn_chunks.len(), 2, "expected two function chunks");
+
+        for (name, marker) in [("alpha", "return a + 1;"), ("beta", "return c + 1;")] {
+            let hit = fn_chunks
+                .iter()
+                .find(|c| c.text.contains(name) && c.text.contains(marker));
+            assert!(
+                hit.is_some(),
+                "function {name} body was sliced from signature"
+            );
+        }
     }
 }

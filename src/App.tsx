@@ -9,6 +9,11 @@ import { useStorageStore } from './stores'
 import { useClustersStore } from './stores'
 import { useHistoryStore } from './stores'
 import { useTriageStore } from './stores'
+import { useDiagnosticsStore } from './stores'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { MlDegradationBanner } from './components/MlDegradationBanner'
+import { DiagnosticsPanel } from './components/DiagnosticsPanel'
+import { SmartImportView } from './components/SmartImportView'
 import type { WatchedFolder, SearchResult, DuplicateGroup, StorageStats, ClusterInfo, ActionHistoryEntry, Settings as SettingsType, MlPipelineStatus, TriageFolder, TriageSuggestion, TriageAction, UpdateSettingsRequest, MlReindexResult } from './types/tauri'
 
 const navItems = [
@@ -917,7 +922,17 @@ function TriageView({
   )
 }
 
-function SettingsView({ settings, loading, error, onSave, mlStatus, onInitMl, onReindex }: {
+function SettingsView({ 
+  settings, 
+  loading, 
+  error, 
+  onSave, 
+  mlStatus, 
+  onInitMl, 
+  onReindex,
+  settingsTab,
+  onSettingsTabChange,
+}: { 
   settings: SettingsType | null
   loading: boolean
   error: string | null
@@ -925,7 +940,36 @@ function SettingsView({ settings, loading, error, onSave, mlStatus, onInitMl, on
   mlStatus: MlPipelineStatus | null
   onInitMl: () => void
   onReindex: () => void
+  settingsTab: 'general' | 'diagnostics'
+  onSettingsTabChange: (tab: 'general' | 'diagnostics') => void
 }) {
+  const tabClass = (tab: 'general' | 'diagnostics') =>
+    `px-3 py-2 rounded-sm text-sm font-medium transition-colors ${
+      settingsTab === tab
+        ? 'bg-primary text-primary-foreground'
+        : 'text-muted-foreground hover:bg-accent'
+    }`
+  
+  if (settingsTab === 'diagnostics') {
+    return (
+      <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="p-4 border-b border-border flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <button onClick={() => onSettingsTabChange('general')} className={tabClass('general')}>
+              General
+            </button>
+            <button onClick={() => onSettingsTabChange('diagnostics')} className={tabClass('diagnostics')}>
+              Diagnostics
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 max-w-4xl">
+          <DiagnosticsPanel />
+        </div>
+      </div>
+    )
+  }
+  
   const [modelProfile, setModelProfile] = useState(settings?.model_profile || 'standard')
   const [ocrEnabled, setOcrEnabled] = useState(settings?.ocr_enabled || false)
   const [llmEndpoint, setLlmEndpoint] = useState(settings?.local_llm_endpoint || '')
@@ -953,6 +997,14 @@ function SettingsView({ settings, loading, error, onSave, mlStatus, onInitMl, on
       )}
       
       <div className="flex-1 overflow-y-auto p-4 max-w-2xl">
+        <div className="flex items-center gap-2 mb-4 border-b border-border pb-2">
+          <button onClick={() => onSettingsTabChange('general')} className={tabClass('general')}>
+            General
+          </button>
+          <button onClick={() => onSettingsTabChange('diagnostics')} className={tabClass('diagnostics')}>
+            Diagnostics
+          </button>
+        </div>
         <div className="space-y-6">
           <div className="bg-card border border-border rounded-lg p-6">
             <h3 className="font-semibold mb-4">ML Pipeline</h3>
@@ -1061,6 +1113,7 @@ function RenderView({
   history, historyLoading, historyError, onRefreshHistory,
   // Settings
   settings, settingsLoading, settingsError, onSaveSettings,
+  settingsTab, onSettingsTabChange,
   // ML
   mlStatus, onInitMl, onReindex,
 // Triage
@@ -1109,6 +1162,8 @@ function RenderView({
   settingsLoading: boolean
   settingsError: string | null
   onSaveSettings: (req: UpdateSettingsRequest) => Promise<void>
+  settingsTab: 'general' | 'diagnostics'
+  onSettingsTabChange: (tab: 'general' | 'diagnostics') => void
   // ML
   mlStatus: MlPipelineStatus | null
   onInitMl: () => Promise<void>
@@ -1196,18 +1251,12 @@ function RenderView({
           mlStatus={mlStatus}
           onInitMl={onInitMl}
           onReindex={onReindex}
+          settingsTab={settingsTab}
+          onSettingsTabChange={onSettingsTabChange}
         />
       )
     case 'import':
-      return (
-        <div className="flex-1 flex items-center justify-center text-muted-foreground">
-          <div className="text-center">
-            <FolderOpen className="w-12 h-12 mx-auto mb-4 opacity-50" />
-            <h3 className="text-lg font-medium">Smart Import</h3>
-            <p className="text-sm mt-2">Coming soon</p>
-          </div>
-        </div>
-      )
+      return <SmartImportView />
     default:
       return (
         <SearchView
@@ -1249,6 +1298,9 @@ export default function App() {
   // Settings
   const { settings, loading: settingsLoading, error: settingsError, fetch: fetchSettings, update: updateSettings } = useSettingsStore()
   
+  // Diagnostics
+  const { fetch: fetchDiagnostics } = useDiagnosticsStore()
+  
   // ML Pipeline
   const { status: mlStatus, fetchStatus: fetchMlStatus, initPipeline, reindex } = useMlPipelineStore()
   
@@ -1264,6 +1316,8 @@ export default function App() {
     execute: executeTriage
   } = useTriageStore()
   
+  const [settingsTab, setSettingsTab] = useState<'general' | 'diagnostics'>('general')
+  
   // Initialize all data on mount
   useEffect(() => {
     fetchFolders()
@@ -1274,7 +1328,8 @@ export default function App() {
     fetchSettings()
     fetchMlStatus()
     fetchTriageFolders()
-  }, [fetchFolders, fetchDuplicates, fetchStorage, fetchClusters, fetchHistory, fetchSettings, fetchMlStatus, fetchTriageFolders])
+    fetchDiagnostics()
+  }, [fetchFolders, fetchDuplicates, fetchStorage, fetchClusters, fetchHistory, fetchSettings, fetchMlStatus, fetchTriageFolders, fetchDiagnostics])
   
   const handleSearch = (query: string) => {
     setSearchQuery(query)
@@ -1293,9 +1348,29 @@ export default function App() {
           onInitMl={initPipeline}
           onReindex={reindex}
         />
+        <MlDegradationBanner
+          mlStatus={mlStatus}
+          onOpenSettings={() => {
+            setActiveView('settings')
+            setSettingsTab('general')
+          }}
+        />
         <div className="flex-1 flex overflow-hidden">
-          <RenderView
-            activeView={activeView}
+          <ErrorBoundary
+            fallback={({ error, reset }) => (
+              <div className="flex-1 flex flex-col overflow-hidden p-6">
+                <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-6">
+                  <h2 className="font-semibold text-destructive">Workspace view crashed</h2>
+                  <p className="text-sm text-muted-foreground">{error.message}</p>
+                  <button onClick={reset} className="mt-3 px-3 py-1 bg-secondary text-secondary-foreground rounded text-sm">
+                    Restore workspace
+                  </button>
+                </div>
+              </div>
+            )}
+          >
+            <RenderView
+              activeView={activeView}
             // Watched Folders
             folders={folders}
             foldersLoading={foldersLoading}
@@ -1338,6 +1413,8 @@ export default function App() {
             settingsLoading={settingsLoading}
             settingsError={settingsError}
             onSaveSettings={updateSettings}
+            settingsTab={settingsTab}
+            onSettingsTabChange={setSettingsTab}
             // ML
             mlStatus={mlStatus}
             onInitMl={initPipeline}
@@ -1352,6 +1429,7 @@ export default function App() {
             triageSuggestionsLoading={triageSuggestionsLoading}
             onExecuteTriage={executeTriage}
           />
+          </ErrorBoundary>
         </div>
       </div>
     </div>

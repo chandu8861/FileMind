@@ -11,10 +11,11 @@ use crate::vec_store::create_vec_table;
 pub use migrations::run_migrations;
 pub use repository::*;
 
+use chrono::Utc;
 use filemind_core::{
     models::{
         CoAccessEdge, ExtensionStat, FileEntry, FolderEntry, SemanticLink, StorageStats,
-        VirtualFolder,
+        UserFeedback, VirtualFolder,
     },
     FileMindError, Result, DEFAULT_EMBEDDING_DIM, SCHEMA_VERSION,
 };
@@ -327,6 +328,11 @@ mod store {
             let query = query.to_string();
             self.write_blocking(move |conn| {
                 let sanitized = crate::sanitize_fts5_query(&query);
+                // An empty / whitespace-only query has no FTS5 expression; return
+                // no results rather than issuing an invalid `MATCH ''`.
+                if sanitized.is_empty() {
+                    return Ok(Vec::new());
+                }
                 FilesRepo::search_fts(conn, &sanitized, limit)
             })
         }
@@ -812,6 +818,37 @@ mod store {
                 extension_breakdown,
                 reclaimable_space,
             })
+        }
+
+        /// Record a user feedback row (schema v6). `chosen_target` is required (NOT NULL).
+        pub async fn record_user_feedback(
+            &self,
+            file_id: i64,
+            action_type: &str,
+            predicted_target: Option<&str>,
+            chosen_target: &str,
+        ) -> Result<i64> {
+            let action_type = action_type.to_string();
+            let predicted_target = predicted_target.map(|s| s.to_string());
+            let chosen_target = chosen_target.to_string();
+            self.write_blocking(move |conn| {
+                let now = Utc::now().timestamp_millis();
+                let feedback = UserFeedback {
+                    id: 0,
+                    file_id,
+                    action_type,
+                    predicted_target,
+                    chosen_target,
+                    created_at: now,
+                };
+                UserFeedbackRepo::record(conn, &feedback)
+            })
+        }
+
+        /// Get recent user feedback rows (newest first).
+        pub async fn get_user_feedback(&self, limit: usize) -> Result<Vec<UserFeedback>> {
+            let conn = self.read_conn().await?;
+            UserFeedbackRepo::recent(conn.conn(), limit)
         }
     }
 

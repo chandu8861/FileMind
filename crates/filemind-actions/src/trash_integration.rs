@@ -85,6 +85,22 @@ impl TrashManager {
         let trash_id = format!("trash_{}", uuid::Uuid::new_v4());
         let trashed_at = chrono::Utc::now();
 
+        // Never trash a symlink: that could delete the link target's data or act
+        // outside the managed tree.
+        if let Ok(sym_meta) = tokio::fs::symlink_metadata(path).await {
+            if sym_meta.file_type().is_symlink() {
+                return TrashResult {
+                    trash_id,
+                    original_path: path.to_path_buf(),
+                    trash_path: None,
+                    size: 0,
+                    trashed_at,
+                    success: false,
+                    error_message: Some(format!("Refusing to trash symlink: {:?}", path)),
+                };
+            }
+        }
+
         // Get file info before trashing
         let metadata = match tokio::fs::metadata(path).await {
             Ok(m) => m,

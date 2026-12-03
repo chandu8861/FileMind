@@ -210,6 +210,13 @@ impl<E: embeddings::EmbeddingModel + ?Sized> MlPipeline<E> {
     }
 }
 
+impl MlPipeline<embeddings::Embedder> {
+    /// Runtime health of the concrete production embedder.
+    pub fn engine_status(&self) -> embeddings::EngineStatus {
+        self.embedder.status()
+    }
+}
+
 /// Processed chunk with all ML annotations
 #[derive(Debug, Clone)]
 pub struct ProcessedChunk {

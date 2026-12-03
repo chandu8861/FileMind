@@ -9,18 +9,24 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
 pub mod action_plan;
+pub mod dedup;
 pub mod diff_engine;
 pub mod executor;
 pub mod rollback;
+pub mod safety;
 pub mod shortcuts;
 pub mod trash_integration;
 
 pub use action_plan::{
     ActionPlan, ActionPlanBuilder, ActionStep, ActionType, ExecutionMode, PlanStatus,
 };
+pub use dedup::reclaimable_bytes;
 pub use diff_engine::{DiffEngine, DiffResult, FileDiff};
 pub use executor::{ActionExecutor, ExecutionResult, StepResult};
 pub use rollback::{RollbackManager, RollbackPoint, RollbackResult};
+pub use safety::{
+    create_shortcut, disambiguate_destination, ensure_within_root, hash_file, reject_symlink,
+};
 pub use shortcuts::{ShortcutEngine, ShortcutMatch, ShortcutRule};
 pub use trash_integration::{TrashManager, TrashResult};
 
@@ -95,15 +101,29 @@ impl ActionsService {
         diff_engine.preview(plan).await
     }
 
-    /// Execute a plan
+    /// Execute a plan.
+    ///
+    /// A dry-run preview is **mandatory** before any physical mutation: the plan
+    /// is diffed first and execution is refused if the preview reports hard
+    /// errors (e.g. duplicate targets, path-too-long). Dry-run and virtual plans
+    /// never touch the filesystem's originals.
     pub async fn execute_plan(&self, plan: ActionPlan) -> Result<ExecutionResult> {
-        // Create rollback point before execution
+        // Mandatory dry-run generation prior to any mutation.
+        let preview = self.preview_plan(&plan).await?;
+        if !preview.errors.is_empty() {
+            return Err(FileMindError::validation(format!(
+                "Dry-run reported blocking errors; refusing to execute: {:?}",
+                preview.errors
+            )));
+        }
+
+        // Create rollback point before execution.
         let rollback_point = self.rollback_mgr.create_point(&plan).await?;
 
-        // Execute the plan
+        // Execute the plan.
         let result = self.executor.execute(&plan).await?;
 
-        // Store rollback point if execution succeeded
+        // Store rollback point if execution succeeded.
         if result.success {
             self.rollback_mgr.store_point(rollback_point).await?;
         }

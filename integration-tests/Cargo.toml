@@ -1,0 +1,21 @@
+[package]
+name = "integration-tests"
+version = "0.1.0"
+edition = "2021"
+description = "Adversarial safety and zero-data-loss integration tests for FileMind"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/filemind/filemind"
+publish = false
+
+[dependencies]
+filemind-core = { path = "../crates/filemind-core" }
+filemind-store = { path = "../crates/filemind-store" }
+filemind-actions = { path = "../crates/filemind-actions" }
+filemind-extract = { path = "../crates/filemind-extract" }
+filemind-ml = { path = "../crates/filemind-ml", features = ["lite"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+blake3 = { workspace = true }
+anyhow = { workspace = true }

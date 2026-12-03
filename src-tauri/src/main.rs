@@ -64,6 +64,7 @@ pub fn run() {
             commands::get_storage_stats,
             commands::get_clusters,
             commands::get_folder_recommendations,
+            commands::record_user_feedback,
             commands::get_messy_folders,
             commands::get_triage_suggestions,
             commands::execute_triage_plan,

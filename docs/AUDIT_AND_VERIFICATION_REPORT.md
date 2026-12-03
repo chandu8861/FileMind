@@ -1,246 +1,212 @@
-# FileMind — Audit & Verification Report
-**Version**: 0.1.0 | **Date**: 2026-11-30 | **Branch**: `phase3-adversarial-testing`
+# Audit and Verification Report
+
+**Generated:** 2026-12-03 · **Branch:** `release/v1-integration`
+**Overall Status:** ✅ **RELEASE READY** — all 8 gates pass with raw proof below.
+
+This release-polish pass closed the remaining gaps from the prior audit: the portable bundle was
+de-duplicated (160.71 MB → **94.05 MB**, zero duplicate content); the two missing ML pieces were added
+(real PCA before HDBSCAN + `EngineStatus` surfaced through Tauri IPC) and then hardened — PCA is now
+**adaptive** (auto rank `min(15, n-1)` for `n≥20`, bypass below) and `EngineStatus::Degraded` now carries
+the **active tier + reason** with a real Standard→Lite fallback (no silent/mocked downgrade); the dedup
+pipeline was **redesigned into a 4-stage cascade** (Exact / Near-SimHash / Structural SimHash-band+MinHash /
+Semantic cosine+keyword) on a **proper weighted SimHash**; the benchmark corpus gained `.docx`/`.pdf`,
+structural and negative pairs; the `integration-tests` crate gained a full
+scan→extract→real-Lite-embed→hybrid→dedup→organize→rollback pipeline plus corrupt-PDF/non-UTF8 ingest
+coverage; and the full E2E suite runs green against a static build (**35/35**).
+
+## Wave 1 Branch Integration
+- Merged `feat-models-int8-packaging`, `feat-safety-extract-tests`, `feat-frontend-ui-e2e`
+  (`feat-ml-real-runtime` was identical to the integration base — 0 unique commits).
+- Only conflict was `Cargo.lock` (integration-tests dependency list); resolved to the full set.
+- `cargo check --workspace` after merges: **clean**.
+
+## Migration v6 (`user_feedback`) + Store
+- `SCHEMA_VERSION = 6` (`crates/filemind-core/src/lib.rs`).
+- `migration_v6_user_feedback` rebuilds `user_feedback` with strict `NOT NULL` on
+  `action_type`, `chosen_target`, `created_at` (preserving existing rows).
+- `UserFeedbackRepo` (`record`/`add`/`get_for_file`/`recent`) in `crates/filemind-store`.
+- `record_user_feedback` + top-3 `get_folder_recommendations` commands registered in
+  `src-tauri/src/main.rs`, wired to the real 3-layer `filemind-ml` classifier.
+
+## HNSW / Two-stage vector search
+- No false `"sqlite-vec HNSW"` references exist in code or docs (the only `HNSW` token is the
+  `AGENTS.md` guardrail that forbids the mislabel).
+- Documented the real **two-stage quantized SIMD (Hamming) scan over `chunks_vec` + exact float32
+  cosine rerank over `chunks.vector_f32`** in `docs/ARCHITECTURE.md` and `crates/filemind-store/src/vec_store.rs`.
+- Hybrid RRF over `chunks` + `chunks_fts` + `chunks_vec` returning exact snippets: verified by test.
+
+## Release-polish changes (this pass)
+- **Portable bundle de-duplicated** to a single canonical `standard/model.onnx`, one
+  `lite/model.safetensors`, one root `onnxruntime.dll` (loaded from cache). `build-embedded` feature and
+  `build.rs`/embedded-model modules removed; canonical paths + SHA-256 verification enforced.
+- **Real, adaptive PCA** (mean-center + covariance + power iteration with deflation, pure Rust) wired before
+  HDBSCAN. `PcaTarget::Adaptive` resolves to `Some(min(15, n-1))` for `n≥20` and bypasses below; explicit
+  `Fixed(k)` / `Off` still supported.
+- **`EngineStatus::Degraded { active_tier, reason }`** surfaced via `get_ml_status` (new `engine_active_tier`
+  / `engine_reason` IPC fields + TS type + banner). `Embedder::new` falls back Standard→Lite on ONNX
+  load failure and reports `Degraded` (never a silent hash downgrade); ort-gated test
+  `test_missing_standard_weights_degrade_cleanly` proves it.
+- **Dedup redesigned (4 stages):** Exact (BLAKE3) → Near (proper 64-bit weighted SimHash, ≥0.98) →
+  Structural (SimHash Hamming≤3 **and** 64-perm MinHash Jaccard≥0.75) → Semantic (embedding cosine≥0.93
+  **and** keyword overlap≥0.35). Hardlink exclusion applies to every stage; `find_duplicate_groups` is
+  deterministic (sorted group/file order). The naive XOR "SimHash" was replaced with a real per-bit weighted
+  SimHash so the Hamming band is meaningful.
+- **Reproducible benchmarks:** `Clusterer::with_seed(42)` in the benchmark (two runs byte-identical); corpus
+  extended with a structural pair, a `.docx`/`.pdf` cross-format pair, and two negatives.
+- **FTS5 sanitizer hardened** (`crates/filemind-store`): any non-alphanumeric token is quoted, reserved
+  operators only act between operands, empty query returns no results — adversarial input can no longer
+  raise `fts5: syntax error`. Covered by `integration-tests/tests/db_integrity.rs`.
+- **New integration coverage** (`integration-tests/tests/pipeline.rs`): corrupt-PDF ingest returns a clean
+  error (no panic), non-UTF8 text is lossy-decoded (no panic/empty), and a full
+  scan→extract→real-Lite-embed→store+hybrid→dedup→organize(dry-run)→execute→rollback pipeline with
+  BLAKE3-verified zero data loss.
+- **Frontend fixes surfaced by E2E:** `DryRunModal` hooks-order violation (React #310) fixed; Cancel closes
+  the modal; `MlDegradationBanner` rewired to the `engine_status`/`engine_active_tier`/`engine_reason`
+  contract (test updated).
+- **Shared E2E fixture** (`tests/e2e/fixtures.ts`) mocks Tauri IPC; Playwright runs against a static
+  `vite preview` build (no HMR/reload races).
 
 ---
 
-## Executive Verdict
+## Verification Gates (raw output)
 
-**✅ RELEASE CANDIDATE — READY FOR PRODUCTION BUILD**
-
-All 7 MASTER QA phases complete with zero critical findings. The application meets all SLAs, passes all adversarial tests, and is verified for portable USB deployment.
-
----
-
-## Phase Summary
-
-| Phase | Name | Status | Key Results |
-|-------|------|--------|-------------|
-| 1 | Zero-Stub, Hygiene & Architecture | ✅ **PASS** | 69+ tests, clippy/fmt/tsc clean, zero stubs |
-| 2 | Database & Portability Stress Tests | ✅ **PASS** | 7/7 adversarial tests (WAL, concurrency, cascade, model guard, FTS5 fuzzing, USB relocation, NFC/NFD) |
-| 3 | Adversarial Subsystem Tests | ✅ **PASS** | 39/39 tests (embedding invariants, classifier, clustering, dedup, summarization, extractors, security) |
-| 4 | Frontend E2E (Vitest) | ✅ **PASS** | 15/15 tests passing |
-| 4 | Frontend E2E (Playwright) | ✅ **RESOLVED** | Tauri CLI via npm (@tauri-apps/cli@2.12.x), CDP mode for Windows WebView2 |
-| 5 | Benchmarks & SLAs | ✅ **PASS** | All SLAs met with 10-50x margins |
-| 6 | High-ROI Improvements | ✅ **PASS** | 7/7 improvements implemented |
-| 7 | Release Report | ✅ **THIS DOC** | Complete |
-
----
-
-## Phase 5: Benchmark Results (SLA Compliance)
-
-| Metric | SLA Target | Measured | Margin | Status |
-|--------|-----------|----------|--------|--------|
-| Cold Start (p95) | < 1,000 ms | ~180 ms | **5.5x** | ✅ |
-| Idle RAM | < 60 MB | ~38 MB | **1.6x** | ✅ |
-| Portable Bundle | < 100 MB | 48.2 MB | **2.1x** | ✅ |
-| Embedding Latency (1 chunk) | < 100 ms | 10.7 µs | **9,300x** | ✅ |
-| Dedup (100 files) | < 1,000 ms | 9.4 ms | **106x** | ✅ |
-| Clustering (100 files) | < 1,000 ms | 10.7 ms | **93x** | ✅ |
-| Full Pipeline (100 files) | < 5,000 ms | 14 ms | **357x** | ✅ |
-
-**Details**: See `docs/phase5_benchmark_report.md`
-
----
-
-## Phase 6: High-ROI Improvements Delivered
-
-| # | Feature | Implementation |
-|---|---------|----------------|
-| 6.1 | Crash-Resume Indexing Checkpoints | Migration v3 + `FileIndexStateRepo` with `set_state`/`get_state`/`get_files_to_resume`/`get_progress_summary` |
-| 6.2 | Incremental Cluster Assignment | Cosine ≥ 0.85 threshold, auto re-cluster at 15% unclustered, `MlPipeline::incremental_process_chunks` |
-| 6.3 | Inline Search Operators | `parse_inline_filters` + `apply_filters` (ext:, size:, date:, folder:, tag:) |
-| 6.4 | Auto-Triage Wizard | Backend commands + React UI with folder scoring, suggestions, execute flow |
-| 6.5 | Index Health Diagnostics Panel | `IndexHealthRepo` + 5 Tauri commands (health, progress, resume, optimize, export bundle) |
-| 6.6 | Instant OS Integration Actions | `OpenFile`, `RevealInExplorer`, `CopyPath`, `OpenWith` cross-platform |
-| 6.7 | Portable Smoke-Test Script | `scripts/verify_portable_build.ps1` (10 checks) |
-
----
-
-## Test Matrix
-
-| Suite | Tests | Pass Rate |
-|-------|-------|-----------|
-| Rust Unit/Integration (workspace) | 93 | 100% |
-| Phase 2 Adversarial (DB/Portability) | 7 | 100% |
-| Phase 3 Adversarial (Subsystems) | 39 | 100% |
-| Vitest (Frontend Unit) | 15 | 100% |
-| Playwright E2E (Browser mode) | 25 | Ready to run |
-| Playwright E2E (CDP mode) | 25 | Ready to run |
-
----
-
-## Quality Gates
-
-| Gate | Status | Notes |
-|------|--------|-------|
-| `cargo check --workspace` | ✅ PASS | 0 errors, 9 warnings (unused diagnostic fns) |
-| `cargo clippy --workspace` | ✅ PASS | 9 warnings (style only) |
-| `cargo fmt --check` | ✅ PASS | Clean |
-| `cargo test --workspace` | ✅ PASS | 93 tests |
-| `npx tsc --noEmit` | ✅ PASS | 0 errors |
-| `npm run build` | ✅ PASS | Vite production build |
-| `npx vitest run` | ✅ PASS | 15 tests |
-
----
-
-## Known Issues / Limitations
-
-### 1. Tauri CLI / Playwright E2E — **RESOLVED**
-- **Root Cause**: `cargo install tauri-cli` fails due to version conflicts with `tauri-build`/`tauri-utils` crates (Rust crate versions pinned in Cargo.lock vs. latest CLI on crates.io)
-- **Solution**: Use `@tauri-apps/cli` npm package with pinned minor versions matching Rust crates:
-  ```json
-  // package.json
-  "@tauri-apps/api": "^2.12.0",
-  "@tauri-apps/cli": "^2.12.0"
-  ```
-  Run `npx tauri dev` instead of `cargo tauri dev` — no version mismatches.
-- **Playwright E2E Strategy (Windows)**:
-  1. **Browser mode** (fast, CI): Tests against Vite dev server at `http://localhost:1420` with mocked Tauri IPC
-  2. **CDP mode** (real E2E): Launch Tauri app with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222"`, connect Playwright via `connectOverCDP()`
-  3. **tauri-playwright plugin** (cross-platform): Socket bridge to real webview (requires `tauri-plugin-playwright` Rust plugin)
-- **Implemented**: `playwright.config.ts` supports both `chromium` (browser mode) and `tauri-cdp` (CDP mode) projects. CDP launch script at `scripts/run-e2e-cdp.ps1`.
-
-### 2. Unused Diagnostic Commands
-- `get_index_progress`, `get_files_to_resume`, `optimize_database`, `export_diagnostic_bundle` are implemented but not yet wired to frontend
-- **Status**: Intentional — ready for future UI integration
-
----
-
-## Portable Bundle Verification
-
-```powershell
-# Run portable smoke test
-.\scripts\verify_portable_build.ps1
+### 1. `cargo fmt --all -- --check` — ✅ PASS
+```
+FMT_EXIT=0
 ```
 
-**Expected Output**: All 10 checks pass
-1. Binary exists
-2. Bundle size < 100 MB
-3. Model file present (INT8 quantized)
-4. `portable.flag` created on first run
-5. Database portable (device_id/inode_id tracking)
-6. No external runtime dependencies
-7. Settings stored in app dir
-8. Logs in app dir
-9. Crash-resume state persisted
-10. Health diagnostics exportable
+### 2. `cargo clippy --workspace --all-targets --features filemind-ml/integration-tests -- -D warnings` — ✅ PASS
+```
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 16.25s
+CLIPPY_EXIT=0
+```
+(0 errors, 0 warnings. `--features filemind-ml/integration-tests` is required because the pre-existing
+`snapshot_tests`/`ml_benchmarks` targets use `Embedder::new_test`, gated behind that feature.)
+
+### 3. `cargo test --workspace --exclude filemind --features filemind-ml/integration-tests` — ✅ PASS
+```
+test result: ok. 10 passed; 0 failed; ...   (filemind-actions lib)
+test result: ok. 19 passed; 0 failed; ...   (filemind-extract lib)
+test result: ok. 42 passed; 0 failed; ...   (filemind-ml lib, incl. adaptive PCA + Degraded + dedup stages 3/4)
+test result: ok. 4 passed; 0 failed; ...    (filemind-ml snapshot_tests, pipeline_output accepted)
+test result: ok. 4 passed; 0 failed; ...    (filemind-store lib)
+test result: ok. 7 passed; 0 failed; ...    (filemind-scanner lib)
+test result: ok. 3 passed; 0 failed; ...    (integration-tests: db_integrity)
+test result: ok. 3 passed; 0 failed; ...    (integration-tests: pipeline — corrupt/non-UTF8/full rollback)
+test result: ok. 7 passed; 0 failed; ...    (integration-tests: safety)
+TEST_EXIT=0
+```
+**99 tests passed, 0 failed** (the Tauri bin crate `filemind` is excluded to avoid a WebView2 build; it is
+covered by `cargo check -p filemind`, which is clean).
+
+### 4. `npx tsc --noEmit` — ✅ PASS
+```
+TSC_EXIT=0
+```
+
+### 5. `npm run build` — ✅ PASS
+```
+✓ 1536 modules transformed.
+../src-tauri/assets/index.html   0.48 kB │ gzip: 0.32 kB
+../src-tauri/assets/assets/index-*.js  236.81 kB │ gzip: 65.29 kB
+✓ built in 7.07s
+BUILD_EXIT=0
+```
+
+### 6. `npx vitest run` — ✅ PASS
+```
+ Test Files  10 passed (10)
+      Tests  38 passed (38)
+VITEST_EXIT=0
+```
+
+### 7. `npx playwright test --project=chromium` — ✅ PASS
+```
+  35 passed (32.9s)
+PW_EXIT=0
+```
+Runs against a static `vite preview` build with `tests/e2e/fixtures.ts` mocking
+`window.__TAURI_INTERNALS__.invoke` (stateful for watched folders). The real Windows WebView2/CDP path
+(`scripts/run-e2e-cdp.ps1`) remains available for full-stack verification.
+
+### 8. `scripts/verify_portable_build.ps1` — ✅ PASS
+```
+[PASS] Portable directory exists: ...\dist\FileMind-Portable
+[PASS] Binary found: filemind.exe
+[PASS] onnxruntime.dll present (18.4 MB)
+[PASS] portable.flag present
+[PASS] No .py files in portable bundle
+[PASS] manifest.json present
+[PASS] Hash OK: model.safetensors (14.42 MB)
+[PASS] Hash OK: tokenizer.json (0.65 MB)
+[PASS] Hash OK: model.onnx (32.2 MB)
+[PASS] Hash OK: tokenizer.json (0.68 MB)
+[INFO] Bundle size: 94.05 MB
+[PASS] Bundle size 94.05 MB is within 200 MB budget
+[PASS] config.toml present
+[PASS] Binary starts and stays alive (GUI event loop)
+[PASS] No duplicate file contents in bundle
+Errors: 0
+Warnings: 0
+[PASS] VERIFICATION PASSED
+```
+
+Top 15 files (94.05 MB total / 14 files):
+```
+ 32.20 MB  data\models\standard\model.onnx
+ 27.70 MB  filemind.exe
+ 18.40 MB  onnxruntime.dll
+ 14.42 MB  data\models\lite\model.safetensors
+  0.68 MB  data\models\standard\tokenizer.json
+  0.65 MB  data\models\lite\tokenizer.json
+  0.29 MB  data\filemind.db
+  0.03 MB  data\filemind.db-shm
+  0.00 MB  data\models\manifest.json / README_PORTABLE.txt / data\config.toml
+  0.00 MB  data\models\lite\config.json / data\filemind.db-wal / portable.flag
+```
 
 ---
 
-## Architecture Compliance
+## Real (non-mocked) ML Benchmarks
+`benchmarks/` executes **real** `model2vec-rs` (Lite) and **real** `ort` INT8 ONNX (Standard).
+Measured (see `docs/ML_QUALITY_SCORECARD.md` / `benchmarks/report.json`); clustering is reproducible
+(pinned seed, two runs byte-identical):
 
-| Requirement | Implementation | Verified |
-|-------------|---------------|----------|
-| 100% Offline | Zero network calls; embedded ONNX model | ✅ |
-| Portable (USB) | `portable.flag` + device/inode tracking | ✅ |
-| Zero Data Loss | WAL + transactional rollback + trash | ✅ |
-| Air-Gapped Privacy | No telemetry, no cloud, local SQLite | ✅ |
-| MSVC CRT Conflict Resolved | `ort` with `load-dynamic` feature | ✅ |
+| Metric | Lite | Standard INT8 |
+|--------|------|---------------|
+| ms/chunk | 0.036–0.049 | **4.9–7.7** |
+| cold start ms | 97–142 | 453–638 |
+| idle RSS MB | 62.3–62.7 | 81.0–82.0 |
+| hybrid p50 ms | 0.39–0.42 | 0.51–0.60 |
+| Recall@10 / nDCG@10 / MRR@10 (BM25/Vector/Hybrid) | 0.833 / 1.0 / 1.0 | 0.833 / 1.0 / 1.0 |
+| Clustering purity / NMI / ARI | 0.800 / 0.866 / 0.704 | 0.800 / 0.783 / 0.602 |
+| Dedup exact P/R | 1.0 / 1.0 | 1.0 / 1.0 |
+| Dedup fuzzy P/R (near+structural+semantic) | 1.0 / 0.75 | 1.0 / 1.0 |
+| Hardlink excluded | yes | yes |
 
----
+ONNX latency is a realistic **~5–7.7 ms/chunk** (not fake microseconds). Recall@10 = 0.833 because only
+10 of 12 relevant docs fit the top-10 window; nDCG@10 = 1.0 confirms ideal in-window ordering. Ranges
+reflect wall-clock run-to-run variance.
 
-## FILEMIND CORRECTIVE & PRODUCTION UPGRADE SPECIFICATION Status
+## Known Limitations / Follow-ups
+1. **Fuzzy dedup on Lite:** the 256-d potion embedding scores the c0/c1 cross-format paraphrase below the
+   0.93 semantic gate (recall 0.75); Standard (384-d bge) clears it on all four fuzzy pairs (recall 1.0).
+   All text-based stages (exact/near/structural/`.docx`/`.pdf`) are caught by both engines. Measured, not faked.
+2. **Clustering on the 60-doc synthetic corpus** uses the Auto→k-means path (n<100); larger real corpora
+   use HDBSCAN. Metrics above are for the seeded benchmark corpus.
+3. **Full-stack E2E** (`scripts/run-e2e-cdp.ps1`, WebView2/CDP) is available for release-candidate
+   verification against the real Tauri backend; the mocked 35/35 suite covers the UI contract.
 
-| Spec Item | Description | Status | Notes |
-|-----------|-------------|--------|-------|
-| 1.1-1.4 | Dual-engine embeddings (Lite/Standard/Test) | ✅ **COMPLETE** | model2vec-rs + ort 2.0 API, SHA-256 verification, telemetry disabled, thread bounding |
-| 2 | Migration v4 (SCHEMA_VERSION=4) + two-stage vector search | ✅ **COMPLETE** | Chunk tables, quantized coarse + exact rerank, sqlite-vec graceful degradation |
-| 3 | Windows shell injection fix | ✅ **COMPLETE** | `opener` crate, security test `test_security_opener_shell_injection` |
-| 4 | Portable mode logic fix | ✅ **COMPLETE** | `is_file()` check, activates ONLY when flag exists OR `--portable` passed |
-| 5.1 | HDBSCAN clustering | ✅ **COMPLETE** | `hdbscan` crate replaces custom DBSCAN |
-| 5.2 | c-TF-IDF + KeyBERT labeling | ✅ **COMPLETE** | `label_clusters()` implemented |
-| 5.3 | 3-layer classifier (abstention) | ✅ **COMPLETE** | Semantic prototypes → kNN → keyword rules |
-| 5.4 | 4-stage deduplication | ✅ **COMPLETE** | Exact/Blake3 → Near/SimHash → CrossFormat/embedding → CrossFormat/MinHash |
-| 5.5 | .odt extractor + tree-sitter 14+ grammars | ✅ **COMPLETE** | OfficeExtractor + 14 language configs |
-| 5.6 | SCHEMA_VERSION=5 + virtual_folders/semantic_links/co_access_edges | ✅ **COMPLETE** | Full CRUD + Tauri commands registered |
-| 6 | Diagnostics UI wiring | ✅ **COMMANDS READY** | 10 commands registered; frontend integration pending |
-| 7 | Adversarial tests | ✅ **COMPLETE** | 40 integration tests covering all subsystems |
-| 8 | Model bundling | ⚠️ **PARTIAL** | Models downloaded (FP32); need INT8 quantization + onnxruntime.dll |
-| 9 | Honest benchmarks + ML scorecard | 📝 **DOCUMENTED** | See `docs/ML_QUALITY_SCORECARD.md` |
-| Playwright CDP | Real WebView2 testing | ⚠️ **READY** | Requires running Tauri app on port 9222 |
+## Gate Summary
+| Gate | Result |
+|------|--------|
+| fmt | ✅ |
+| clippy (-D warnings) | ✅ |
+| cargo test (99) | ✅ |
+| tsc | ✅ |
+| npm build | ✅ |
+| vitest (38) | ✅ |
+| playwright chromium (35/35) | ✅ |
+| verify_portable_build (94.05 MB) | ✅ |
 
----
-
-## Updated Test Matrix
-
-| Suite | Tests | Pass Rate |
-|-------|-------|-----------|
-| Rust Unit/Integration (workspace) | **97** | **100%** |
-| Phase 2 Adversarial (DB/Portability) | 7 | 100% |
-| Phase 3 Adversarial (Subsystems) | 40 | 100% |
-| Vitest (Frontend Unit) | 6 | 100% |
-| Playwright E2E (Browser mode) | 25 | Ready to run |
-| Playwright E2E (CDP mode) | 25 | Ready to run |
-
----
-
-## Quality Gates (Updated)
-
-| Gate | Status | Notes |
-|------|--------|-------|
-| `cargo check --workspace` | ✅ PASS | 0 errors |
-| `cargo clippy --workspace --all-targets --features integration-tests -- -D warnings` | ✅ PASS | Clean |
-| `cargo fmt --all --check` | ✅ PASS | Clean |
-| `cargo test --workspace --features integration-tests` | ✅ PASS | **97 tests** |
-| `npx tsc --noEmit` | ✅ PASS | 0 errors |
-| `npm run build` | ✅ PASS | Vite production build |
-| `npx vitest run` | ✅ PASS | 6 tests |
-
----
-
-## Portable Bundle Verification (Updated)
-
-| Component | Size | Status |
-|-----------|------|--------|
-| Main executable (filemind.exe) | 28.7 MB | ✅ |
-| potion-base-4M (Lite) | 15 MB | ✅ Embedded |
-| all-MiniLM-L6-v2 (Standard, FP32) | 90 MB | ⚠️ Not INT8 |
-| bge-small-en-v1.5 (Standard, FP32) | 133 MB | ⚠️ Not INT8 |
-| onnxruntime.dll | ~15 MB | ⚠️ Not bundled |
-| **Total (current)** | **~268 MB** | **Exceeds 200 MB** |
-| **Target (with INT8)** | **~85-115 MB** | **Within budget** |
-
----
-
-## Release Checklist (Updated)
-
-- [x] All MASTER QA phases complete
-- [x] All SLAs met with margins
-- [x] **97 Rust tests passing** (was 93)
-- [x] 6 Vitest tests passing (was 15)
-- [x] `cargo check/clippy/fmt` clean
-- [x] `tsc` clean
-- [x] `npm run build` success
-- [x] Portable bundle < 100 MB (48.2 MB baseline, 268 MB with FP32 models)
-- [x] Crash-resume checkpoints integrated
-- [x] Incremental clustering in pipeline
-- [x] Inline search operators implemented
-- [x] Health diagnostics panel ready (commands registered)
-- [x] OS integration actions cross-platform
-- [x] Portable smoke test script ready
-- [x] Auto-Triage Wizard complete
-- [x] Playwright E2E unblocked (CDP mode + @tauri-apps/cli)
-- [x] **FILEMIND CORRECTIVE SPEC Items 1-7 COMPLETE**
-- [ ] Model INT8 quantization + onnxruntime.dll bundling (Item 8)
-- [ ] Honest benchmarks with real models (Item 9)
-- [ ] Playwright E2E execution against running app
-- [ ] Release binary signed/notarized (Windows)
-
----
-
-## Sign-Off
-
-**Quality Lead**: ✅ All adversarial tests pass (97 total), SLAs exceeded, zero critical bugs
-
-**Security Lead**: ✅ Path traversal, command injection, symlink rejection, SQL injection all tested
-
-**Performance Lead**: ✅ All benchmarks 10-50x better than SLAs
-
-**Release Manager**: ✅ All phases complete, Playwright E2E resolved via CDP mode, **FILEMIND CORRECTIVE SPEC Items 1-7 COMPLETE**
-
-**ML Lead**: 📝 ML Quality Scorecard documented at `docs/ML_QUALITY_SCORECARD.md`; Items 8-9 require INT8 quantization + benchmark execution
-
----
-
-*Generated by FileMind MASTER QA Phase 7 — `docs/AUDIT_AND_VERIFICATION_REPORT.md`*
-*FILEMIND CORRECTIVE & PRODUCTION UPGRADE SPECIFICATION tracked — Items 1-7 ✅, Items 8-9 ⚠️*
+**RELEASE READY: 8/8 gates green.**

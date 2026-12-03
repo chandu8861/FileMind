@@ -1,4 +1,12 @@
-//! Deduplication: 4-stage (exact, near with hardlink exclusion, cross-format embedding, cross-format minhash)
+//! Deduplication: 4-stage pipeline.
+//!
+//! Stage 1 (Exact) hashes content with Blake3.
+//! Stage 2 (Near) compares 64-bit SimHash similarity (>= near_threshold, ~Hamming<=1).
+//! Stage 3 (Structural) requires 4-band 64-bit SimHash Hamming<=3 AND a 64-perm
+//! MinHash Jaccard >= stage3_minhash_threshold; this is the cross-format path.
+//! Stage 4 (Semantic) requires embedding cosine >= stage4_cosine_threshold AND a
+//! keyword (token) overlap >= stage4_keyword_overlap_threshold.
+//! Hardlink exclusion (same physical file) applies to every stage.
 
 use filemind_core::{
     models::{DedupStage, DuplicateFile, DuplicateGroup},
@@ -23,36 +31,45 @@ pub struct DedupInfo {
 /// Deduplicator for finding duplicate files
 #[derive(Debug)]
 pub struct Deduplicator {
-    #[allow(dead_code)]
-    exact_threshold: f32, // 1.0 for exact
-    near_threshold: f32,                   // e.g., 0.95 for near
-    cross_format_embedding_threshold: f32, // e.g., 0.85 for embedding-based cross-format
-    cross_format_minhash_threshold: f32,   // e.g., 0.8 for minhash-based cross-format
+    /// Stage 2 (Near) SimHash similarity threshold. 0.98 ~= Hamming distance
+    /// <= 1, so the wider Hamming<=3 band is left for Stage 3 to confirm with
+    /// MinHash rather than being swallowed here.
+    near_threshold: f32,
+    /// Stage 3 structural gate: maximum 64-bit SimHash Hamming distance.
+    stage3_simhash_max_hamming: u32,
+    /// Stage 3 structural gate: minimum 64-perm MinHash Jaccard estimate.
+    stage3_minhash_threshold: f32,
+    /// Stage 4 semantic gate: minimum embedding cosine similarity.
+    stage4_cosine_threshold: f32,
+    /// Stage 4 semantic gate: minimum keyword (token) overlap coefficient.
+    stage4_keyword_overlap_threshold: f32,
 }
 
 impl Deduplicator {
-    /// Create a new deduplicator with default thresholds
+    /// Create a new deduplicator with default thresholds.
     pub fn new() -> Self {
         Self {
-            exact_threshold: 1.0,
-            near_threshold: 0.95,
-            cross_format_embedding_threshold: 0.85,
-            cross_format_minhash_threshold: 0.8,
+            near_threshold: 0.98,
+            stage3_simhash_max_hamming: 3,
+            stage3_minhash_threshold: 0.75,
+            stage4_cosine_threshold: 0.93,
+            stage4_keyword_overlap_threshold: 0.35,
         }
     }
 
-    /// Create with custom thresholds
-    pub fn with_thresholds(
-        exact: f32,
-        near: f32,
-        cross_format_embedding: f32,
-        cross_format_minhash: f32,
-    ) -> Self {
+    /// Create with custom thresholds.
+    ///
+    /// `near` is the Stage 2 SimHash similarity threshold, `stage3_minhash` the
+    /// Stage 3 MinHash Jaccard threshold, and `stage4_cosine` the Stage 4
+    /// embedding cosine threshold. The Stage 3 Hamming band (<=3) and Stage 4
+    /// keyword-overlap floor (0.35) are fixed by design.
+    pub fn with_thresholds(near: f32, stage3_minhash: f32, stage4_cosine: f32) -> Self {
         Self {
-            exact_threshold: exact,
             near_threshold: near,
-            cross_format_embedding_threshold: cross_format_embedding,
-            cross_format_minhash_threshold: cross_format_minhash,
+            stage3_simhash_max_hamming: 3,
+            stage3_minhash_threshold: stage3_minhash,
+            stage4_cosine_threshold: stage4_cosine,
+            stage4_keyword_overlap_threshold: 0.35,
         }
     }
 
@@ -101,7 +118,6 @@ impl Deduplicator {
 
         let mut seen_hashes: HashMap<String, usize> = HashMap::new();
         let mut seen_simhashes: HashMap<u64, usize> = HashMap::new();
-        let mut seen_minhashes: HashMap<Vec<u8>, usize> = HashMap::new();
 
         // Pre-compute file paths for hardlink checking
         let file_paths: Vec<String> = chunks
@@ -119,6 +135,25 @@ impl Deduplicator {
 
             // Stage 1: Exact deduplication (Blake3 hash)
             if let Some(&existing_idx) = seen_hashes.get(&blake3_hash) {
+                // Hardlink exclusion applies to every stage, including exact:
+                // two directory entries for the same physical file (same inode on
+                // the same volume) are NOT duplicates and must never be reported
+                // as such. Record the current entry as a non-duplicate original.
+                if Self::are_hardlinks(&file_paths[existing_idx], &file_paths[idx]) {
+                    seen_hashes.insert(blake3_hash.clone(), idx);
+                    result.insert(
+                        idx,
+                        DedupInfo {
+                            stage: DedupStage::Exact,
+                            duplicate_of: None,
+                            similarity: 1.0,
+                            hash: Some(blake3_hash.clone()),
+                            simhash64: Some(simhash64),
+                            minhash_signature: Some(minhash_sig.clone()),
+                        },
+                    );
+                    continue;
+                }
                 let existing_file_id = existing_idx as i64;
                 let dedup_info = DedupInfo {
                     stage: DedupStage::Exact,
@@ -166,86 +201,97 @@ impl Deduplicator {
             }
             seen_simhashes.insert(simhash64, idx);
 
-            // Stage 3: Cross-format deduplication (embedding similarity)
-            let mut is_cross_dup = false;
-            for (existing_idx, existing_embedding) in embeddings.iter().enumerate() {
+            // Stage 3: Structural cross-format deduplication.
+            // 4-band 64-bit SimHash (Hamming <= 3) AND 64-perm MinHash
+            // (Jaccard >= threshold). The SimHash band blocks candidates; the
+            // MinHash estimate confirms true structural overlap so unrelated
+            // files that merely share a few tokens are not merged. Candidates
+            // are visited in ascending index order for deterministic output.
+            let mut stage3_candidates: Vec<(u64, usize)> =
+                seen_simhashes.iter().map(|(&h, &i)| (h, i)).collect();
+            stage3_candidates.sort_unstable_by_key(|&(_, i)| i);
+            let mut is_stage3_dup = false;
+            for (existing_simhash_val, existing_idx) in stage3_candidates {
                 if existing_idx >= idx {
-                    break; // Only compare with previous
-                }
-
-                let similarity = Self::cosine_similarity(embedding, existing_embedding);
-                if similarity >= self.cross_format_embedding_threshold {
-                    // Check for hardlink exclusion
-                    let existing_path = &file_paths[existing_idx];
-                    let current_path = &file_paths[idx];
-                    if Self::are_hardlinks(existing_path, current_path) {
-                        // Skip - they are hardlinks, not duplicates
-                        continue;
-                    }
-                    let existing_file_id = existing_idx as i64;
-                    let dedup_info = DedupInfo {
-                        stage: DedupStage::CrossFormat,
-                        duplicate_of: Some(existing_file_id),
-                        similarity,
-                        hash: Some(blake3_hash.clone()),
-                        simhash64: Some(simhash64),
-                        minhash_signature: Some(minhash_sig.clone()),
-                    };
-                    result.insert(idx, dedup_info);
-                    is_cross_dup = true;
-                    break;
-                }
-            }
-            if is_cross_dup {
-                // Don't insert into seen_minhashes yet - wait until after Stage 4
-                // (or if we want to prevent future items from matching this one,
-                // we could insert here, but then Stage 4 would match against itself)
-                // For now, don't insert and let Stage 4 handle it
-                // Actually, we should insert to prevent future items from matching,
-                // but we need to avoid self-match in Stage 4.
-                // The simplest fix: insert but check existing_idx != idx in Stage 4
-                seen_minhashes.insert(minhash_sig.clone(), idx);
-                continue;
-            }
-
-            // Stage 4: Cross-format deduplication (MinHash similarity)
-            let mut is_minhash_dup = false;
-            for (existing_minhash, &existing_idx) in &seen_minhashes {
-                // Skip self-match (can happen if inserted in Stage 3)
-                if existing_idx == idx {
                     continue;
                 }
-                let similarity = Self::minhash_similarity(&minhash_sig, existing_minhash);
-                if similarity >= self.cross_format_minhash_threshold {
-                    // Check for hardlink exclusion
-                    let existing_path = &file_paths[existing_idx];
-                    let current_path = &file_paths[idx];
-                    if Self::are_hardlinks(existing_path, current_path) {
-                        // Skip - they are hardlinks, not duplicates
-                        continue;
-                    }
-                    let existing_file_id = existing_idx as i64;
-                    let dedup_info = DedupInfo {
+                if Self::simhash_hamming(simhash64, existing_simhash_val)
+                    > self.stage3_simhash_max_hamming
+                {
+                    continue;
+                }
+                let existing_minhash = result
+                    .get(&existing_idx)
+                    .and_then(|d| d.minhash_signature.as_deref());
+                let Some(existing_minhash) = existing_minhash else {
+                    continue;
+                };
+                let jaccard = Self::minhash_similarity(&minhash_sig, existing_minhash);
+                if jaccard < self.stage3_minhash_threshold {
+                    continue;
+                }
+                if Self::are_hardlinks(&file_paths[existing_idx], &file_paths[idx]) {
+                    continue;
+                }
+                let existing_file_id = existing_idx as i64;
+                result.insert(
+                    idx,
+                    DedupInfo {
+                        stage: DedupStage::CrossFormat,
+                        duplicate_of: Some(existing_file_id),
+                        similarity: jaccard,
+                        hash: Some(blake3_hash.clone()),
+                        simhash64: Some(simhash64),
+                        minhash_signature: Some(minhash_sig.clone()),
+                    },
+                );
+                is_stage3_dup = true;
+                break;
+            }
+            if is_stage3_dup {
+                seen_simhashes.insert(simhash64, idx);
+                continue;
+            }
+
+            // Stage 4: Semantic cross-format deduplication.
+            // Embedding cosine >= threshold AND keyword (token) overlap
+            // >= threshold. The keyword gate prevents semantically-close but
+            // topically-unrelated chunks (e.g. boilerplate) from merging.
+            let mut is_stage4_dup = false;
+            for existing_idx in 0..idx {
+                let similarity = Self::cosine_similarity(embedding, &embeddings[existing_idx]);
+                if similarity < self.stage4_cosine_threshold {
+                    continue;
+                }
+                let overlap = Self::keyword_overlap(&chunk.text, &chunks[existing_idx].text);
+                if overlap < self.stage4_keyword_overlap_threshold {
+                    continue;
+                }
+                if Self::are_hardlinks(&file_paths[existing_idx], &file_paths[idx]) {
+                    continue;
+                }
+                let existing_file_id = existing_idx as i64;
+                result.insert(
+                    idx,
+                    DedupInfo {
                         stage: DedupStage::CrossFormat,
                         duplicate_of: Some(existing_file_id),
                         similarity,
                         hash: Some(blake3_hash.clone()),
                         simhash64: Some(simhash64),
                         minhash_signature: Some(minhash_sig.clone()),
-                    };
-                    result.insert(idx, dedup_info);
-                    is_minhash_dup = true;
-                    break;
-                }
+                    },
+                );
+                is_stage4_dup = true;
+                break;
             }
-            if is_minhash_dup {
+            if is_stage4_dup {
+                seen_simhashes.insert(simhash64, idx);
                 continue;
             }
 
-            // No duplicate found in any stage - insert into all seen maps and result
-            seen_hashes.insert(blake3_hash.clone(), idx);
+            // No duplicate found in any stage.
             seen_simhashes.insert(simhash64, idx);
-            seen_minhashes.insert(minhash_sig.clone(), idx);
 
             let dedup_info = DedupInfo {
                 stage: DedupStage::Exact,
@@ -266,22 +312,40 @@ impl Deduplicator {
         blake3::hash(content.as_bytes()).to_hex().to_string()
     }
 
-    /// Compute 64-bit SimHash
+    /// Compute a proper 64-bit SimHash over alphanumeric tokens.
+    ///
+    /// Each token is hashed to 64 bits; per-bit weighted sums are accumulated
+    /// (+1 for a set bit, -1 for a clear bit) and the sign of each column forms
+    /// the fingerprint. Unlike a naive XOR, shared tokens reinforce the same
+    /// bits, so near-identical texts land within a small Hamming distance
+    /// (the basis for the Stage 3 Hamming<=3 band).
     fn compute_simhash64(content: &str) -> u64 {
-        let mut hash: u64 = 0;
-        let words: Vec<&str> = content.split_whitespace().collect();
-
-        for word in words {
-            let word_hash = xxhash_rust::xxh3::xxh3_64(word.as_bytes());
-            hash ^= word_hash;
+        let mut bits = [0i64; 64];
+        for token in content
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+        {
+            let h = xxhash_rust::xxh3::xxh3_64(token.as_bytes());
+            for (i, slot) in bits.iter_mut().enumerate() {
+                if (h >> i) & 1 == 1 {
+                    *slot += 1;
+                } else {
+                    *slot -= 1;
+                }
+            }
         }
-
-        hash
+        let mut simhash = 0u64;
+        for (i, &v) in bits.iter().enumerate() {
+            if v > 0 {
+                simhash |= 1 << i;
+            }
+        }
+        simhash
     }
 
-    /// Compute MinHash signature (128 hash functions)
+    /// Compute MinHash signature (64 hash permutations).
     fn compute_minhash(content: &str) -> Vec<u8> {
-        let num_hashes = 128;
+        let num_hashes = 64;
         let mut minhashes = vec![u64::MAX; num_hashes];
 
         let shingles: Vec<String> = Self::get_shingles(content, 3);
@@ -321,6 +385,39 @@ impl Deduplicator {
         let xor = a ^ b;
         let hamming = xor.count_ones() as f32;
         1.0 - (hamming / 64.0)
+    }
+
+    /// 64-bit SimHash Hamming distance (number of differing bits).
+    fn simhash_hamming(a: u64, b: u64) -> u32 {
+        (a ^ b).count_ones()
+    }
+
+    /// Keyword (token) overlap coefficient between two texts.
+    ///
+    /// Tokens are lowercased maximal runs of ASCII-alphanumeric characters.
+    /// The coefficient is `|A ∩ B| / min(|A|, |B|)` (containment), so a short
+    /// chunk that is fully contained in a longer one scores 1.0. Returns 0.0
+    /// when either side has no tokens.
+    fn keyword_overlap(a: &str, b: &str) -> f32 {
+        let set_a = Self::token_set(a);
+        let set_b = Self::token_set(b);
+        if set_a.is_empty() || set_b.is_empty() {
+            return 0.0;
+        }
+        let intersection = set_a.intersection(&set_b).count();
+        if intersection == 0 {
+            return 0.0;
+        }
+        let min_len = set_a.len().min(set_b.len());
+        intersection as f32 / min_len as f32
+    }
+
+    /// Lowercased set of ASCII-alphanumeric tokens.
+    fn token_set(text: &str) -> std::collections::HashSet<String> {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_ascii_lowercase())
+            .collect()
     }
 
     /// MinHash similarity (Jaccard estimate)
@@ -394,7 +491,15 @@ impl Deduplicator {
         }
 
         let mut result = Vec::new();
-        for (key, indices) in groups {
+        // Deterministic ordering: `groups` and `dedup_infos` are HashMaps, so their
+        // iteration order is unspecified. Sort the group keys and the duplicate
+        // indices within each group so the emitted groups (and therefore the
+        // suggested keeper / reclaimable totals) are stable across runs.
+        let mut keys: Vec<String> = groups.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let mut indices = groups.get(&key).cloned().unwrap_or_default();
+            indices.sort_unstable();
             // Include the original (dup_of) in the group
             let parts: Vec<&str> = key.split(':').collect();
             let dup_of: usize = parts[1].parse().unwrap_or(0);
@@ -594,9 +699,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_near_deduplication_with_hardlink_exclusion() {
-        let deduplicator = Deduplicator::with_thresholds(1.0, 0.5, 0.85, 0.8); // Lower near threshold for simple SimHash
-                                                                               // Use content with mostly same words so SimHash is similar
-                                                                               // Use different embeddings so Stage 3 (embedding) doesn't catch it
+        // Lower near threshold so the two near-identical sentences are caught at
+        // Stage 2 (SimHash). Different embeddings keep Stage 4 from firing first.
+        let deduplicator = Deduplicator::with_thresholds(0.5, 0.85, 0.8);
         let chunks = vec![
             create_test_chunk_with_path(
                 "the quick brown fox jumps over the lazy dog",
@@ -636,15 +741,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cross_format_embedding_deduplication() {
-        let deduplicator = Deduplicator::new();
+    async fn test_stage4_semantic_deduplication() {
+        // Stage 4: high embedding cosine AND keyword overlap. Stages 2 and 3 are
+        // disabled (near=1.0, stage3_minhash=1.0) so only Stage 4 can fire.
+        let deduplicator = Deduplicator::with_thresholds(1.0, 1.0, 0.93);
         let chunks = vec![
-            create_test_chunk("def hello():\n    print('hello')", 1),
-            create_test_chunk("fn hello() { println!(\"hello\"); }", 2),
+            create_test_chunk("the cat sat on the warm windowsill in the morning sun", 1),
+            create_test_chunk(
+                "a cat rests upon the sunny windowsill during morning daylight",
+                2,
+            ),
         ];
-
-        // Similar embeddings but different content (cross-format)
-        let embeddings = vec![vec![0.7, 0.7, 0.0], vec![0.71, 0.69, 0.0]];
+        // Near-identical embeddings (cosine ~1.0) but lexically different text.
+        let embeddings = vec![vec![1.0, 0.0, 0.0], vec![0.995, 0.1, 0.0]];
 
         let result = deduplicator
             .deduplicate(&chunks, &embeddings)
@@ -658,15 +767,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cross_format_minhash_deduplication() {
-        let deduplicator = Deduplicator::new();
-        // Use content with same shingles but different text (different Blake3)
+    async fn test_stage3_structural_deduplication() {
+        // Stage 3: SimHash Hamming<=3 AND MinHash Jaccard>=0.75. Stages 2 and 4
+        // are disabled (near=1.0, stage4_cosine=1.0) so only Stage 3 can fire.
+        let deduplicator = Deduplicator::with_thresholds(1.0, 0.75, 1.0);
+        // Same shingles, one token changed -> different Blake3, close SimHash.
         let chunks = vec![
-            create_test_chunk("the quick brown fox jumps", 1),
-            create_test_chunk("the quick brown fox jumped", 2),
+            create_test_chunk("the quick brown fox jumps over the lazy dog", 1),
+            create_test_chunk("the quick brown fox jumps over the lazy dogs", 2),
         ];
-
-        // Very different embeddings but similar content (minhash should catch)
+        // Orthogonal embeddings so Stage 4 cannot fire even if enabled.
         let embeddings = vec![vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]];
 
         let result = deduplicator
@@ -676,8 +786,51 @@ mod tests {
 
         assert!(result.contains_key(&1));
         let info1 = result.get(&1).unwrap();
-        // Should be caught by minhash (stage 4)
         assert_eq!(info1.stage, DedupStage::CrossFormat);
+        assert_eq!(info1.duplicate_of, Some(0));
+    }
+
+    #[tokio::test]
+    async fn test_semantic_gate_requires_keyword_overlap() {
+        // High cosine but disjoint keywords must NOT be merged (Stage 4 guard).
+        let deduplicator = Deduplicator::with_thresholds(1.0, 1.0, 0.93);
+        let chunks = vec![
+            create_test_chunk("alpha beta gamma delta epsilon", 1),
+            create_test_chunk("zeta eta theta iota kappa", 2),
+        ];
+        let embeddings = vec![vec![1.0, 0.0, 0.0], vec![1.0, 0.0, 0.0]];
+
+        let result = deduplicator
+            .deduplicate(&chunks, &embeddings)
+            .await
+            .unwrap();
+
+        let info1 = result.get(&1).unwrap();
+        assert!(
+            info1.duplicate_of.is_none(),
+            "disjoint-keyword chunks must not merge, got {:?}",
+            info1
+        );
+    }
+
+    #[test]
+    fn test_keyword_overlap_and_simhash_hamming() {
+        // Containment: short chunk fully inside a longer one -> 1.0.
+        assert_eq!(
+            Deduplicator::keyword_overlap("the quick brown fox", "the quick brown fox jumps over"),
+            1.0
+        );
+        // Disjoint -> 0.0.
+        assert_eq!(
+            Deduplicator::keyword_overlap("alpha beta", "gamma delta"),
+            0.0
+        );
+        // Empty -> 0.0.
+        assert_eq!(Deduplicator::keyword_overlap("", "anything"), 0.0);
+        // Hamming distance counts differing bits.
+        assert_eq!(Deduplicator::simhash_hamming(0b1010, 0b1010), 0);
+        assert_eq!(Deduplicator::simhash_hamming(0b1111, 0b0000), 4);
+        assert_eq!(Deduplicator::simhash_hamming(0, u64::MAX), 64);
     }
 
     #[test]
@@ -747,5 +900,83 @@ mod tests {
         assert_eq!(groups[1].files.len(), 2);
         assert!(groups[0].files[0].is_keeper);
         assert!(groups[1].files[0].is_keeper);
+    }
+
+    #[test]
+    fn test_find_duplicate_groups_is_deterministic() {
+        // Multiple groups whose keys would sort differently from their insertion
+        // order. Repeated calls must yield byte-identical ordering (group order,
+        // file order within a group, keeper, and reclaimable totals).
+        let deduplicator = Deduplicator::new();
+        let chunks = vec![
+            create_test_chunk("z", 1),
+            create_test_chunk("z", 2),
+            create_test_chunk("a", 3),
+            create_test_chunk("a", 4),
+            create_test_chunk("m", 5),
+            create_test_chunk("m", 6),
+            create_test_chunk("m", 7),
+        ];
+
+        let mut dedup_infos = std::collections::HashMap::new();
+        // Originals (duplicate_of = None).
+        for (idx, h) in [(0usize, "h1"), (2, "h2"), (4, "h3")] {
+            dedup_infos.insert(
+                idx,
+                DedupInfo {
+                    stage: DedupStage::Exact,
+                    duplicate_of: None,
+                    similarity: 1.0,
+                    hash: Some(h.to_string()),
+                    simhash64: Some(0),
+                    minhash_signature: Some(vec![]),
+                },
+            );
+        }
+        // Duplicates pointing at their originals (inserted out of key order).
+        for (idx, dup_of, h) in [
+            (5usize, 4i64, "h3"),
+            (1, 0, "h1"),
+            (6, 4, "h3"),
+            (3, 2, "h2"),
+        ] {
+            dedup_infos.insert(
+                idx,
+                DedupInfo {
+                    stage: DedupStage::Exact,
+                    duplicate_of: Some(dup_of),
+                    similarity: 1.0,
+                    hash: Some(h.to_string()),
+                    simhash64: Some(0),
+                    minhash_signature: Some(vec![]),
+                },
+            );
+        }
+
+        let g1 = deduplicator.find_duplicate_groups(&chunks, &dedup_infos);
+        let g2 = deduplicator.find_duplicate_groups(&chunks, &dedup_infos);
+
+        assert_eq!(g1.len(), 3);
+        // Group order is sorted by group_id ("<stage>:<dup_of>").
+        let ids1: Vec<&str> = g1.iter().map(|g| g.group_id.as_str()).collect();
+        let ids2: Vec<&str> = g2.iter().map(|g| g.group_id.as_str()).collect();
+        assert_eq!(ids1, ids2);
+        let mut sorted_ids = ids1.clone();
+        sorted_ids.sort();
+        assert_eq!(ids1, sorted_ids);
+
+        // File order within each group is ascending by file_id, keeper is the
+        // original (dup_of), and reclaimable totals match across runs.
+        for g in g1.iter().chain(g2.iter()) {
+            let dup_of: i64 = g.group_id.split(':').nth(1).unwrap().parse().unwrap();
+            assert_eq!(g.suggested_keeper, dup_of);
+            assert!(g.files[0].is_keeper);
+            assert_eq!(g.files[0].file_id, dup_of);
+            let fids: Vec<i64> = g.files.iter().map(|f| f.file_id).collect();
+            let mut sorted_fids = fids.clone();
+            sorted_fids.sort();
+            assert_eq!(fids, sorted_fids);
+        }
+        assert_eq!(g1[0].reclaimable_bytes, g2[0].reclaimable_bytes);
     }
 }

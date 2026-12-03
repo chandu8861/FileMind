@@ -134,6 +134,91 @@ export interface ActionHistoryEntry {
   summary: string;
 }
 
+// ----- Index Health / Diagnostics -----
+
+export interface IndexHealthReport {
+  db_size_bytes: number;
+  file_count: number;
+  chunk_count: number;
+  vector_count: number;
+  fts_size: number;
+  orphan_chunks: number;
+  integrity_ok: boolean;
+  model_id?: string;
+  embedding_dim?: number;
+  wal_size_bytes?: number;
+  ml_engine_status?: 'healthy' | 'degraded' | 'unavailable';
+  model_sha256?: string;
+  last_checkpoint_at?: number;
+}
+
+export interface IndexProgressSummary {
+  total_files: number;
+  discovered: number;
+  extracting: number;
+  embedding: number;
+  indexed: number;
+  error: number;
+}
+
+export interface FileIndexState {
+  file_id: number;
+  state: string;
+  current_step?: string;
+  progress_percent: number;
+  error_msg?: string;
+  updated_at: number;
+  created_at: number;
+}
+
+export type MlStatusKind = 'healthy' | 'degraded' | 'error' | 'not_initialized';
+
+export interface MlEngineStatus {
+  engine: string;
+  status: MlStatusKind;
+  model_sha256?: string;
+  version?: string;
+}
+
+// ----- Semantic Links (A-MEM) -----
+
+export interface SemanticLink {
+  id: number;
+  source_type: string;
+  source_id: number;
+  target_type: string;
+  target_id: number;
+  link_type: string;
+  strength: number;
+  provenance?: string;
+  metadata_json?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RelatedFile {
+  file_id: number;
+  name: string;
+  path: string;
+  similarity: number;
+}
+
+// ----- Folder Recommendations & Feedback -----
+
+export interface UserFeedback {
+  file_id: number;
+  action: 'accept' | 'dismiss';
+  folder_path?: string;
+  confidence?: number;
+  created_at?: number;
+}
+
+export interface UserFeedbackResult {
+  recorded: boolean;
+  file_id: number;
+  action: string;
+}
+
 export interface Settings {
   model_profile: string;
   ocr_enabled: boolean;
@@ -153,6 +238,13 @@ export interface MlPipelineStatus {
   initialized: boolean;
   model_profile: string;
   embedding_dim: number;
+  status?: MlStatusKind;
+  engine?: string;
+  engine_status?: 'ready' | 'degraded' | 'unavailable';
+  engine_active_tier?: string | null;
+  engine_reason?: string | null;
+  model_sha256?: string;
+  last_checkpoint_at?: number;
 }
 
 export interface MlReindexResult {

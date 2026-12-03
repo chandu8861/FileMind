@@ -28,9 +28,9 @@ expression: snapshot_data
     "class_name": null,
     "cluster_id": null,
     "dedup_info": {
-      "duplicate_of": 0,
-      "similarity": 1.000000238418579,
-      "stage": "CrossFormat"
+      "duplicate_of": null,
+      "similarity": 1.0,
+      "stage": "Exact"
     },
     "function_name": null,
     "id": "chunk-2",
@@ -73,8 +73,8 @@ expression: snapshot_data
     "class_name": "Config",
     "cluster_id": null,
     "dedup_info": {
-      "duplicate_of": 0,
-      "similarity": 1.000000238418579,
+      "duplicate_of": 1,
+      "similarity": 1.0000001192092896,
       "stage": "CrossFormat"
     },
     "function_name": null,
@@ -100,9 +100,9 @@ expression: snapshot_data
     "class_name": null,
     "cluster_id": null,
     "dedup_info": {
-      "duplicate_of": 0,
-      "similarity": 1.0000001192092896,
-      "stage": "CrossFormat"
+      "duplicate_of": null,
+      "similarity": 1.0,
+      "stage": "Exact"
     },
     "function_name": null,
     "id": "chunk-5",

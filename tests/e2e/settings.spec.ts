@@ -1,14 +1,15 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 test.describe('Settings', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
     await page.click('text=Settings');
   });
 
   test('model profile selector works', async ({ page }) => {
-    const select = page.locator('select').first();
+    // The Settings model-profile select is the one that offers the "pro" option
+    // (the header search-mode select does not), which disambiguates it.
+    const select = page.locator('select:has(option[value="pro"])').first();
     await expect(select).toHaveValue('standard');
     await select.selectOption('lite');
     await expect(select).toHaveValue('lite');
@@ -26,7 +27,7 @@ test.describe('Settings', () => {
   });
 
   test('LLM endpoint input accepts value', async ({ page }) => {
-    const input = page.locator('input[placeholder="http://localhost:11434"]');
+    const input = page.locator('input[placeholder*="11434"]').first();
     await input.fill('http://localhost:11434');
     await expect(input).toHaveValue('http://localhost:11434');
   });
@@ -43,5 +44,20 @@ test.describe('Settings', () => {
 
   test('ML Initialize button visible when not initialized', async ({ page }) => {
     await expect(page.locator('button:has-text("Initialize ML Pipeline")')).toBeVisible();
+  });
+
+  test('Diagnostics tab shows index health', async ({ page }) => {
+    await page.click('button:has-text("Diagnostics")');
+    await expect(page.locator('text=Index Health Diagnostics').first()).toBeVisible();
+    await expect(page.locator('text=Total Files').first()).toBeVisible();
+    await expect(page.locator('text=Indexed').first()).toBeVisible();
+    await expect(page.locator('text=Pending').first()).toBeVisible();
+    await expect(page.locator('text=Orphaned Chunks').first()).toBeVisible();
+  });
+
+  test('Diagnostics tab has VACUUM and Export buttons', async ({ page }) => {
+    await page.click('button:has-text("Diagnostics")');
+    await expect(page.locator('button:has-text("Optimize & Compact DB")')).toBeVisible();
+    await expect(page.locator('button:has-text("Export Diagnostic Bundle")')).toBeVisible();
   });
 });

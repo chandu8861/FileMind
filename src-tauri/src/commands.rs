@@ -1,7 +1,11 @@
 //! Tauri IPC command handlers
 
 use crate::state::AppState;
+use filemind_core::models::{File, FileCategory};
+use filemind_extract::{ChunkMetadata, ChunkType, DocumentChunk};
+use filemind_ml::classification::{ClassificationLayer, Classifier};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
@@ -741,25 +745,151 @@ pub struct FolderRecommendation {
     pub explanation: String,
 }
 
+/// Build a `DocumentChunk` view of a file for the 3-layer classifier.
+fn file_to_chunk(file: &File) -> DocumentChunk {
+    let text = file.text_preview.clone().unwrap_or_default();
+    DocumentChunk {
+        id: file.filename.clone(),
+        text: text.clone(),
+        token_count: text.split_whitespace().count(),
+        char_count: text.len(),
+        start_char: 0,
+        end_char: text.len(),
+        page_number: None,
+        section_path: Vec::new(),
+        chunk_type: ChunkType::Paragraph,
+        metadata: ChunkMetadata {
+            language: None,
+            function_name: Some(file.filename.clone()),
+            class_name: None,
+            heading_level: None,
+            is_continuation: false,
+        },
+    }
+}
+
+/// Classify a file with the 3-layer classifier, returning (category, confidence, layer).
+fn classify_file(classifier: &Classifier, file: &File) -> (FileCategory, f32, ClassificationLayer) {
+    let result = classifier.classify_single(&file_to_chunk(file), None);
+    (result.category, result.confidence, result.layer)
+}
+
+/// Top-3 folder recommender.
+///
+/// Wired to the real 3-layer classifier (`filemind-ml`): the target file is
+/// classified (semantic prototype -> kNN -> keyword rules with abstention), then
+/// every existing folder is profiled by the categories of the files it already
+/// contains. Folders are scored by category affinity + folder purity and the
+/// best three are returned with a human-readable explanation.
 #[tauri::command]
 pub async fn get_folder_recommendations(
     state: State<'_, AppState>,
-    _file_id: i64,
+    file_id: i64,
 ) -> Result<Vec<FolderRecommendation>, String> {
-    let virtual_folders = state
+    let target = state
         .store
-        .get_virtual_folders()
+        .get_file(file_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("File {} not found", file_id))?;
+
+    // Prefer the initialized pipeline's classifier (may carry semantic prototypes
+    // and kNN examples); fall back to a fresh rule-based 3-layer classifier when
+    // the ML pipeline/models are unavailable (still the real classifier, layer 3).
+    let pipeline = state.get_ml_pipeline().await.ok();
+    let default_classifier = Classifier::new();
+    let classifier: &Classifier = pipeline
+        .as_ref()
+        .map(|p| &p.classifier)
+        .unwrap_or(&default_classifier);
+
+    let (target_category, target_conf, target_layer) = classify_file(classifier, &target);
+
+    // Profile every folder by the categories of the files it contains.
+    let all_files = state
+        .store
+        .get_all_files()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(virtual_folders
+
+    let mut folder_categories: BTreeMap<String, std::collections::HashMap<FileCategory, usize>> =
+        BTreeMap::new();
+    for f in &all_files {
+        let (cat, _, _) = classify_file(classifier, f);
+        *folder_categories
+            .entry(f.parent_rel_path.clone())
+            .or_default()
+            .entry(cat)
+            .or_default() += 1;
+    }
+
+    let mut recs: Vec<FolderRecommendation> = folder_categories
         .into_iter()
-        .map(|vf| FolderRecommendation {
-            folder_path: vf.name.clone(), // Use name as path for now
-            folder_name: vf.name,
-            confidence: 0.8,
-            explanation: "Smart folder based on content analysis".to_string(),
+        .map(|(path, cats)| {
+            let total: usize = cats.values().sum();
+            let (dom_cat, dom_count) = cats
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1))
+                .map(|(c, n)| (*c, *n))
+                .unwrap_or((FileCategory::Other, 0));
+            let purity = if total > 0 {
+                dom_count as f32 / total as f32
+            } else {
+                0.0
+            };
+            let cat_match = if dom_cat == target_category { 1.0 } else { 0.0 };
+            let confidence = (0.7 * cat_match + 0.3 * purity).clamp(0.0, 1.0);
+            let folder_name = path
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or(&path)
+                .to_string();
+            let explanation = format!(
+                "{:.0}% of {} files here are {:?}; target is {:?} (layer {:?}, conf {:.2})",
+                purity * 100.0,
+                total,
+                dom_cat,
+                target_category,
+                target_layer,
+                target_conf
+            );
+            FolderRecommendation {
+                folder_path: path,
+                folder_name,
+                confidence,
+                explanation,
+            }
         })
-        .collect())
+        .collect();
+
+    recs.sort_by(|a, b| {
+        b.confidence
+            .partial_cmp(&a.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    recs.truncate(3);
+    Ok(recs)
+}
+
+/// Record user feedback for the classifier training loop (schema v6).
+#[tauri::command]
+pub async fn record_user_feedback(
+    state: State<'_, AppState>,
+    file_id: i64,
+    action_type: String,
+    predicted_target: Option<String>,
+    chosen_target: String,
+) -> Result<i64, String> {
+    state
+        .store
+        .record_user_feedback(
+            file_id,
+            &action_type,
+            predicted_target.as_deref(),
+            &chosen_target,
+        )
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Triage folder analysis result
@@ -1529,6 +1659,12 @@ pub struct MlPipelineStatus {
     pub initialized: bool,
     pub model_profile: String,
     pub embedding_dim: usize,
+    /// Engine health: "ready" | "degraded" | "unavailable".
+    pub engine_status: String,
+    /// Tier actually serving when `engine_status == "degraded"` (e.g. "lite").
+    pub engine_active_tier: Option<String>,
+    /// Human-readable degradation reason when `engine_status == "degraded"`.
+    pub engine_reason: Option<String>,
 }
 
 /// Get ML pipeline status
@@ -1537,10 +1673,31 @@ pub async fn get_ml_status(state: State<'_, AppState>) -> Result<MlPipelineStatu
     let config = state.config.read().await;
     let pipeline = state.ml_pipeline.read().await;
 
+    let (engine_status, engine_active_tier, engine_reason) = match pipeline.as_ref() {
+        Some(p) => {
+            let s = p.engine_status();
+            (
+                s.as_str().to_string(),
+                s.active_tier().map(|t| t.to_string()),
+                s.reason().map(|r| r.to_string()),
+            )
+        }
+        None => (
+            filemind_ml::embeddings::EngineStatus::Unavailable
+                .as_str()
+                .to_string(),
+            None,
+            None,
+        ),
+    };
+
     Ok(MlPipelineStatus {
         initialized: pipeline.is_some(),
         model_profile: config.model.profile.to_string(),
         embedding_dim: config.model.profile.embedding_dim(),
+        engine_status,
+        engine_active_tier,
+        engine_reason,
     })
 }
 

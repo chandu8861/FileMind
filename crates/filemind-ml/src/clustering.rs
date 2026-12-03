@@ -19,6 +19,17 @@ pub enum ClusteringAlgorithm {
     Auto,
 }
 
+/// PCA dimensionality-reduction policy applied before HDBSCAN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PcaTarget {
+    /// Adaptive: reduce to `min(15, n - 1)` dims when `n >= 20`; bypass for smaller corpora.
+    Adaptive,
+    /// Explicit fixed target dimensionality.
+    Fixed(usize),
+    /// Disabled: cluster in the original embedding space.
+    Off,
+}
+
 /// Clusterer for grouping similar documents
 #[derive(Debug)]
 pub struct Clusterer {
@@ -31,6 +42,8 @@ pub struct Clusterer {
     incremental_threshold: f32,
     /// Maximum fraction of unclustered items before full re-cluster (0.0-1.0)
     re_cluster_threshold: f32,
+    /// PCA target dimensionality applied before HDBSCAN.
+    pca_target: PcaTarget,
 }
 
 impl Clusterer {
@@ -44,6 +57,7 @@ impl Clusterer {
             seed: None,
             incremental_threshold: 0.85, // Default: assign if cosine >= 0.85
             re_cluster_threshold: 0.15,  // Re-cluster if >15% unclustered
+            pca_target: PcaTarget::Adaptive, // adaptive PCA before HDBSCAN
         }
     }
 
@@ -62,7 +76,25 @@ impl Clusterer {
             seed: None,
             incremental_threshold: 0.85,
             re_cluster_threshold: 0.15,
+            pca_target: PcaTarget::Adaptive,
         }
+    }
+
+    /// Set the PCA target dimensionality applied before HDBSCAN.
+    /// `Some(k)` uses a fixed target; `None` disables PCA (cluster in the original
+    /// space). The default is adaptive (`min(15, n-1)` when `n >= 20`).
+    pub fn with_pca(mut self, target: Option<usize>) -> Self {
+        self.pca_target = match target {
+            Some(k) => PcaTarget::Fixed(k),
+            None => PcaTarget::Off,
+        };
+        self
+    }
+
+    /// Use adaptive PCA before HDBSCAN (`min(15, n-1)` dims when `n >= 20`).
+    pub fn with_adaptive_pca(mut self) -> Self {
+        self.pca_target = PcaTarget::Adaptive;
+        self
     }
 
     /// Create with a fixed seed for deterministic results (useful for testing)
@@ -195,6 +227,27 @@ impl Clusterer {
         if n == 0 {
             return Ok(Vec::new());
         }
+
+        // Resolve the PCA target. Adaptive mode reduces to `min(15, n-1)` dims for
+        // `n >= 20` and bypasses PCA for smaller corpora (density clustering is
+        // already well-behaved there). Row order (and thus label mapping) is
+        // preserved by the projection.
+        let target = Self::resolve_pca_target(self.pca_target, n);
+
+        let reduced;
+        let data = if let Some(target) = target {
+            match pca_reduce(data, target)? {
+                Some(r) => {
+                    reduced = r;
+                    reduced.view()
+                }
+                None => data.view(),
+            }
+        } else {
+            data.view()
+        };
+
+        let n = data.nrows();
 
         // Convert to format expected by hdbscan crate: Vec<Vec<f32>>
         let data_vec: Vec<Vec<f32>> = (0..n).map(|i| data.row(i).to_vec()).collect();
@@ -556,6 +609,101 @@ impl Clusterer {
         Ok(cluster_labels)
     }
 
+    /// Reassign noise points (label < 0) to the nearest cluster centroid when the
+    /// cosine similarity clears `threshold` (production default 0.62). Points that
+    /// clear no centroid remain `-1` — the "Unsorted" bucket. Returns a new label
+    /// vector; the input is not mutated. c-TF-IDF labeling of surviving clusters is
+    /// unaffected (callers label only the `>= 0` clusters).
+    pub fn reassign_outliers(
+        &self,
+        embeddings: &[Vec<f32>],
+        labels: &[i32],
+        threshold: f32,
+    ) -> Vec<i32> {
+        let mut out = labels.to_vec();
+        if embeddings.is_empty() {
+            return out;
+        }
+        // Unique cluster ids, sorted for deterministic centroid ordering.
+        let mut cids: Vec<i32> = labels.iter().cloned().filter(|c| *c >= 0).collect();
+        cids.sort_unstable();
+        cids.dedup();
+        if cids.is_empty() {
+            return out;
+        }
+        let dim = embeddings[0].len();
+        let mut centroids: Vec<Vec<f32>> = Vec::with_capacity(cids.len());
+        for &cid in &cids {
+            let mut sum = vec![0.0f32; dim];
+            let mut cnt = 0usize;
+            for (l, emb) in labels.iter().zip(embeddings.iter()) {
+                if *l == cid {
+                    for (j, v) in emb.iter().enumerate().take(dim) {
+                        sum[j] += v;
+                    }
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                for v in sum.iter_mut() {
+                    *v /= cnt as f32;
+                }
+            }
+            centroids.push(sum);
+        }
+        for (i, emb) in embeddings.iter().enumerate() {
+            if out[i] >= 0 {
+                continue;
+            }
+            let mut best = f32::MIN;
+            let mut best_idx = 0usize;
+            for (ci, c) in centroids.iter().enumerate() {
+                let s = Self::cosine_similarity(emb, c);
+                if s > best {
+                    best = s;
+                    best_idx = ci;
+                }
+            }
+            if best >= threshold {
+                out[i] = cids[best_idx];
+            }
+        }
+        out
+    }
+
+    /// Resolve the effective PCA target dimensionality for `n` rows.
+    /// Adaptive: `min(15, n-1)` when `n >= 20`, otherwise bypass (None).
+    fn resolve_pca_target(mode: PcaTarget, n: usize) -> Option<usize> {
+        match mode {
+            PcaTarget::Off => None,
+            PcaTarget::Fixed(k) => Some(k),
+            PcaTarget::Adaptive => {
+                if n >= 20 {
+                    Some(15.min(n - 1))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Cosine similarity between two vectors (0.0 if either is zero-length).
+    fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+        let mut dot = 0.0f32;
+        let mut na = 0.0f32;
+        let mut nb = 0.0f32;
+        for (x, y) in a.iter().zip(b.iter()) {
+            dot += x * y;
+            na += x * x;
+            nb += y * y;
+        }
+        if na > 0.0 && nb > 0.0 {
+            dot / (na.sqrt() * nb.sqrt())
+        } else {
+            0.0
+        }
+    }
+
     /// Simple tokenizer for c-TF-IDF: lowercase, alphanumeric only, min length 3
     fn tokenize(text: &str) -> Vec<String> {
         text.to_lowercase()
@@ -572,10 +720,153 @@ impl Default for Clusterer {
     }
 }
 
+/// Reduce `data` (n x dim) to at most `target` principal components via PCA.
+///
+/// Real PCA: mean-center, form the dim x dim covariance matrix, extract the top
+/// eigenvectors with power iteration + deflation, then project. Returns `None`
+/// (no reduction) when the data is already low-dimensional, too small, or the
+/// requested target is not smaller than the current dimensionality.
+fn pca_reduce(data: &ArrayView2<f32>, target: usize) -> Result<Option<Array2<f32>>> {
+    let n = data.nrows();
+    let dim = data.ncols();
+
+    // Skip degenerate / already-low-dimensional cases.
+    if n < 3 || dim <= 2 || target < 2 || target >= dim {
+        return Ok(None);
+    }
+    // Guard against pathological cost for very wide inputs.
+    if dim > 1024 {
+        return Ok(None);
+    }
+
+    let k = target.min(dim - 1).min(n - 1).max(1);
+
+    // Mean-center each column.
+    let mut mean = vec![0.0f64; dim];
+    for i in 0..n {
+        for j in 0..dim {
+            mean[j] += data[[i, j]] as f64;
+        }
+    }
+    let inv_n = 1.0 / n as f64;
+    for m in mean.iter_mut() {
+        *m *= inv_n;
+    }
+
+    let mut centered = Array2::<f64>::zeros((n, dim));
+    for i in 0..n {
+        for j in 0..dim {
+            centered[[i, j]] = data[[i, j]] as f64 - mean[j];
+        }
+    }
+
+    // Covariance matrix C = Xc^T Xc / (n - 1)  (dim x dim, symmetric PSD).
+    let denom = (n - 1) as f64;
+    let mut cov = Array2::<f64>::zeros((dim, dim));
+    for a in 0..dim {
+        for b in (a + 1)..dim {
+            let mut s = 0.0f64;
+            for i in 0..n {
+                s += centered[[i, a]] * centered[[i, b]];
+            }
+            s /= denom;
+            cov[[a, b]] = s;
+            cov[[b, a]] = s;
+        }
+    }
+    for a in 0..dim {
+        let mut s = 0.0f64;
+        for i in 0..n {
+            s += centered[[i, a]] * centered[[i, a]];
+        }
+        cov[[a, a]] = s / denom;
+    }
+
+    // Power iteration with deflation to extract the top-k eigenvectors.
+    let mut components: Vec<Vec<f64>> = Vec::with_capacity(k);
+    let mut cov_work = cov;
+    for _ in 0..k {
+        // Deterministic start vector (constant); deflation keeps it orthogonal
+        // to previously extracted eigenvectors.
+        let mut v = vec![1.0f64; dim];
+        let init_norm = (dim as f64).sqrt();
+        for x in v.iter_mut() {
+            *x /= init_norm;
+        }
+
+        for _iter in 0..200 {
+            let mut w = vec![0.0f64; dim];
+            for a in 0..dim {
+                let mut s = 0.0f64;
+                for b in 0..dim {
+                    s += cov_work[[a, b]] * v[b];
+                }
+                w[a] = s;
+            }
+            let w_norm = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if w_norm < 1e-12 {
+                break;
+            }
+            for a in 0..dim {
+                v[a] = w[a] / w_norm;
+            }
+        }
+
+        // Rayleigh quotient for the eigenvalue.
+        let eigenvalue = {
+            let mut av = vec![0.0f64; dim];
+            for a in 0..dim {
+                let mut s = 0.0f64;
+                for b in 0..dim {
+                    s += cov_work[[a, b]] * v[b];
+                }
+                av[a] = s;
+            }
+            let mut q = 0.0f64;
+            for a in 0..dim {
+                q += v[a] * av[a];
+            }
+            q
+        };
+
+        if eigenvalue.abs() < 1e-12 {
+            break;
+        }
+
+        // Deflate: C <- C - lambda v v^T
+        for a in 0..dim {
+            for b in 0..dim {
+                cov_work[[a, b]] -= eigenvalue * v[a] * v[b];
+            }
+        }
+        components.push(v);
+    }
+
+    if components.is_empty() {
+        return Ok(None);
+    }
+
+    // Project centered data onto the components: Y = Xc @ V  (n x k).
+    let k = components.len();
+    let mut out = Array2::<f32>::zeros((n, k));
+    for i in 0..n {
+        for c in 0..k {
+            let mut s = 0.0f64;
+            for a in 0..dim {
+                s += centered[[i, a]] * components[c][a];
+            }
+            out[[i, c]] = s as f32;
+        }
+    }
+
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use filemind_extract::{ChunkMetadata, ChunkType, DocumentChunk};
+    use ndarray::array;
 
     #[allow(dead_code)]
     fn create_test_chunk(content: &str, file_id: i64) -> DocumentChunk {
@@ -716,5 +1007,98 @@ mod tests {
         assert!(clusterer.should_recluster(100, 20)); // 20% > 15%
         assert!(!clusterer.should_recluster(0, 10)); // 0 items
         assert!(clusterer.should_recluster(10, 2)); // 20% > 15%
+    }
+
+    #[test]
+    fn test_adaptive_pca_target_resolution() {
+        // n >= 20 -> min(15, n-1)
+        assert_eq!(
+            Clusterer::resolve_pca_target(PcaTarget::Adaptive, 60),
+            Some(15)
+        );
+        assert_eq!(
+            Clusterer::resolve_pca_target(PcaTarget::Adaptive, 20),
+            Some(15)
+        );
+        // n < 20 -> bypass (16 is below the adaptive threshold)
+        assert_eq!(Clusterer::resolve_pca_target(PcaTarget::Adaptive, 16), None);
+        // n < 20 -> bypass
+        assert_eq!(Clusterer::resolve_pca_target(PcaTarget::Adaptive, 19), None);
+        assert_eq!(Clusterer::resolve_pca_target(PcaTarget::Adaptive, 5), None);
+        // Explicit / off
+        assert_eq!(
+            Clusterer::resolve_pca_target(PcaTarget::Fixed(50), 60),
+            Some(50)
+        );
+        assert_eq!(Clusterer::resolve_pca_target(PcaTarget::Off, 60), None);
+    }
+
+    #[test]
+    fn test_reassign_outliers_threshold_and_unsorted() {
+        let clusterer = Clusterer::new();
+        // Two tight clusters around (1,0) and (0,1) plus one far outlier.
+        let embeddings = vec![
+            vec![1.0, 0.0],
+            vec![0.9, 0.1],
+            vec![0.0, 1.0],
+            vec![0.1, 0.9],
+            vec![-1.0, -1.0], // far from both centroids -> stays Unsorted (-1)
+        ];
+        let labels = vec![0, 0, 1, 1, -1];
+        let out = clusterer.reassign_outliers(&embeddings, &labels, 0.62);
+        assert_eq!(out[0], 0);
+        assert_eq!(out[3], 1);
+        // The far outlier clears no centroid at 0.62 -> remains Unsorted.
+        assert_eq!(out[4], -1);
+
+        // A near-duplicate of cluster 0's centroid is reassigned at 0.62.
+        let embeddings2 = vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![0.95, 0.05]];
+        let labels2 = vec![0, 1, -1];
+        let out2 = clusterer.reassign_outliers(&embeddings2, &labels2, 0.62);
+        assert_eq!(out2[2], 0);
+    }
+
+    #[test]
+    fn test_pca_reduce_rank_two_dataset() {
+        // 6 points in 4-D spanning a 2-D plane (rank 2): p = a*u + b*v.
+        let data = array![
+            [1.0, 1.0, 1.0, 1.0],
+            [2.0, 1.0, 2.0, 1.0],
+            [3.0, 1.0, 3.0, 1.0],
+            [1.0, 2.0, 1.0, 2.0],
+            [2.0, 2.0, 2.0, 2.0],
+            [3.0, 2.0, 3.0, 2.0]
+        ];
+        let reduced = pca_reduce(&data.view(), 2).unwrap().expect("should reduce");
+        assert_eq!(reduced.nrows(), 6);
+        assert_eq!(reduced.ncols(), 2);
+
+        // Both components carry variance, sorted descending (real PCA).
+        let var0 = variance_of_column(&reduced, 0);
+        let var1 = variance_of_column(&reduced, 1);
+        assert!(var0 > 0.1, "component 0 variance too small: {}", var0);
+        assert!(var1 > 0.1, "component 1 variance too small: {}", var1);
+        assert!(
+            var0 >= var1,
+            "components must be variance-sorted: var0={} var1={}",
+            var0,
+            var1
+        );
+    }
+
+    #[test]
+    fn test_pca_reduce_passthrough_low_dim() {
+        // Already 2-D and target 2 => no reduction.
+        let data = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
+        assert!(pca_reduce(&data.view(), 2).unwrap().is_none());
+    }
+
+    fn variance_of_column(a: &Array2<f32>, col: usize) -> f64 {
+        let n = a.nrows();
+        let mean = (0..n).map(|i| a[[i, col]] as f64).sum::<f64>() / n as f64;
+        (0..n)
+            .map(|i| (a[[i, col]] as f64 - mean).powi(2))
+            .sum::<f64>()
+            / (n as f64 - 1.0)
     }
 }

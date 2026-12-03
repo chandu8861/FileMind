@@ -1,13 +1,12 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 test.describe('Search', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
   });
 
   test('search input accepts query', async ({ page }) => {
-    const searchInput = page.locator('input[placeholder="Search files... (Ctrl+K)"]');
+    const searchInput = page.locator('input[placeholder*="Search files"]').first();
     await searchInput.fill('test query');
     await expect(searchInput).toHaveValue('test query');
   });
@@ -22,6 +21,6 @@ test.describe('Search', () => {
   });
 
   test('shows no results message for empty query', async ({ page }) => {
-    await expect(page.locator('text=No results found')).not.toBeVisible();
+    await expect(page.locator('text=No results found').first()).not.toBeVisible();
   });
 });
