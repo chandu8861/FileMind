@@ -1,9 +1,8 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 test.describe('Smart Import', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
     await page.click('text=Smart Import');
   });
 
@@ -50,7 +49,6 @@ test.describe('Smart Import', () => {
 test.describe('ML Degradation Banner', () => {
   test('banner not visible when ML is healthy', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
     await expect(page.locator('text=ML Engine Degraded').first()).not.toBeVisible();
   });
 });
@@ -58,7 +56,6 @@ test.describe('ML Degradation Banner', () => {
 test.describe('Error Boundary', () => {
   test('workspace views wrapped in error boundary', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
     await page.click('text=Storage Analyzer');
     await expect(page.locator('text=Storage Analyzer').first()).toBeVisible();
     await page.click('text=Duplicate Center');

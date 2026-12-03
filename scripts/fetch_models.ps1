@@ -89,13 +89,14 @@ $Profiles["standard"] = [ordered]@{
 
 $Profiles["lite"] = [ordered]@{
     repo        = "minishlab/potion-base-4M"
-    embedding_dim = 128
+    embedding_dim = 256
     supports_mrl  = $false
     query_prefix  = ""
     doc_prefix    = ""
     files = @(
         [ordered]@{ remote = "model.safetensors"; local = "model.safetensors"; label = "Lite model2vec safetensors" },
-        [ordered]@{ remote = "tokenizer.json";    local = "tokenizer.json";    label = "Lite tokenizer" }
+        [ordered]@{ remote = "tokenizer.json";    local = "tokenizer.json";    label = "Lite tokenizer" },
+        [ordered]@{ remote = "config.json";       local = "config.json";       label = "Lite model config" }
     )
 }
 

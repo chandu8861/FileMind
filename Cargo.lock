@@ -3050,10 +3050,12 @@ dependencies = [
 name = "integration-tests"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blake3",
  "filemind-actions",
  "filemind-core",
  "filemind-extract",
+ "filemind-ml",
  "filemind-store",
  "tempfile",
  "tokio",

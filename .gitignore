@@ -10,3 +10,19 @@ test-results
 /dist
 benchmarks/target
 benchmarks/Cargo.lock
+
+# Build & E2E artifacts
+dist/
+dist-e2e/
+e2e-run.log
+
+# Binary model / runtime / DB artifacts (never commit; fetched via scripts)
+*.onnx
+*.safetensors
+onnxruntime.dll
+libonnxruntime.*
+*.db
+*.db-wal
+*.db-shm
+data/runtime/
+

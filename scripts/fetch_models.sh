@@ -82,11 +82,11 @@ STANDARD_DP=""
 STANDARD_FILES=$'onnx/model_int8.onnx model.onnx Standard INT8 ONNX model\ntokenizer.json tokenizer.json Standard tokenizer'
 
 LITE_REPO="minishlab/potion-base-4M"
-LITE_DIM=128
+LITE_DIM=256
 LITE_MRL=false
 LITE_QP=""
 LITE_DP=""
-LITE_FILES=$'model.safetensors model.safetensors Lite model2vec safetensors\ntokenizer.json tokenizer.json Lite tokenizer'
+LITE_FILES=$'model.safetensors model.safetensors Lite model2vec safetensors\ntokenizer.json tokenizer.json Lite tokenizer\nconfig.json config.json Lite model config'
 
 log_info "=========================================="
 log_info "  FileMind Model Fetcher"

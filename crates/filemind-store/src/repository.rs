@@ -1733,35 +1733,57 @@ impl ActionLogRepo {
     }
 }
 
-/// FTS5 query sanitizer
+/// FTS5 query sanitizer.
+///
+/// Guarantees the produced string is always a valid FTS5 MATCH expression:
+/// every whitespace-separated token that is not a plain alphanumeric/underscore
+/// word (or a standalone boolean operator) is wrapped in a double-quoted string
+/// with internal quotes doubled. This neutralises every FTS5 metacharacter
+/// (`" * ^ - + : ( ) # .` …), column filters, and operator injection, so
+/// adversarial input can never raise "fts5: syntax error".
 pub fn sanitize_fts5_query(query: &str) -> String {
-    // Escape special FTS5 characters
-    let special_chars = ['"', '*', '^', '-', '+'];
+    let tokens: Vec<&str> = query.split_whitespace().filter(|t| !t.is_empty()).collect();
+    let is_op = |t: &str| matches!(t, "AND" | "OR" | "NOT" | "NEAR");
+
     let mut result = String::with_capacity(query.len() * 2);
+    let mut prev_value = false;
 
-    let mut in_quote = false;
+    for (i, tok) in tokens.iter().enumerate() {
+        let next_is_value = tokens.get(i + 1).is_some_and(|t| !is_op(t));
+        // A boolean operator is only valid between two value tokens; otherwise it
+        // is emitted as a literal word so a query of only operators still parses.
+        let emit_as_op = is_op(tok) && prev_value && next_is_value;
 
-    for c in query.chars() {
-        if c == '"' {
-            in_quote = !in_quote;
-            result.push('"');
-            result.push('"'); // Escape quote by doubling
-        } else if special_chars.contains(&c) && !in_quote {
-            result.push('"');
-            result.push(c);
-            result.push('"');
-        } else if c.is_whitespace() && !in_quote {
-            // Treat whitespace as AND
+        if !result.is_empty() {
             result.push(' ');
-        } else {
-            result.push(c);
         }
-    }
 
-    // Handle reserved words
-    let reserved = ["AND", "OR", "NOT", "NEAR"];
-    for word in reserved {
-        result = result.replace(&format!(" {word} "), &format!(" \"{word}\" "));
+        if emit_as_op {
+            result.push_str(tok);
+            prev_value = false;
+        } else if is_op(tok) {
+            // Reserved operator word outside operator position must be quoted so
+            // FTS5 treats it as a literal search term, not a dangling operator.
+            result.push('"');
+            result.push_str(tok);
+            result.push('"');
+            prev_value = true;
+        } else if tok.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            // Plain word (Unicode letters/digits included) — safe as a bareword.
+            result.push_str(tok);
+            prev_value = true;
+        } else {
+            // Treat the whole token as a quoted string; double any internal quote.
+            result.push('"');
+            for c in tok.chars() {
+                if c == '"' {
+                    result.push('"');
+                }
+                result.push(c);
+            }
+            result.push('"');
+            prev_value = true;
+        }
     }
 
     result.trim().to_string()
@@ -1774,9 +1796,23 @@ mod tests {
     #[test]
     fn test_sanitize_fts5_query() {
         assert_eq!(sanitize_fts5_query("hello world"), "hello world");
-        // Each special char is wrapped in quotes
-        assert_eq!(sanitize_fts5_query("C++"), "C\"+\"\"+\"");
-        assert_eq!(sanitize_fts5_query("foo*bar"), "foo\"*\"bar");
-        assert_eq!(sanitize_fts5_query("test AND prod"), "test \"AND\" prod");
+        // Tokens with any non-alphanumeric char are quoted as a whole string.
+        assert_eq!(sanitize_fts5_query("C++"), "\"C++\"");
+        assert_eq!(sanitize_fts5_query("C#"), "\"C#\"");
+        assert_eq!(sanitize_fts5_query("foo*bar"), "\"foo*bar\"");
+        assert_eq!(sanitize_fts5_query("(test))"), "\"(test))\"");
+        assert_eq!(
+            sanitize_fts5_query("path/to/file.rs"),
+            "\"path/to/file.rs\""
+        );
+        // Standalone boolean operators are preserved.
+        assert_eq!(sanitize_fts5_query("test AND prod"), "test AND prod");
+        // Internal quotes are doubled.
+        assert_eq!(sanitize_fts5_query("\"quoted"), "\"\"\"quoted\"");
+        // Unicode barewords pass through; emoji is quoted.
+        assert_eq!(sanitize_fts5_query("中文"), "中文");
+        assert_eq!(sanitize_fts5_query("😀"), "\"😀\"");
+        // Empty / whitespace-only input yields an empty (valid) query.
+        assert_eq!(sanitize_fts5_query("   "), "");
     }
 }

@@ -1,13 +1,12 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 test.describe('Search', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
   });
 
   test('search input accepts query', async ({ page }) => {
-    const searchInput = page.locator('').first();
+    const searchInput = page.locator('input[placeholder*="Search files"]').first();
     await searchInput.fill('test query');
     await expect(searchInput).toHaveValue('test query');
   });

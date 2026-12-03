@@ -240,6 +240,9 @@ export interface MlPipelineStatus {
   embedding_dim: number;
   status?: MlStatusKind;
   engine?: string;
+  engine_status?: 'ready' | 'degraded' | 'unavailable';
+  engine_active_tier?: string | null;
+  engine_reason?: string | null;
   model_sha256?: string;
   last_checkpoint_at?: number;
 }

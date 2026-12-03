@@ -6,17 +6,12 @@
 //! - Pro Tier (Opt-in): MRL models with prefix injection + post-truncation L2 norm
 
 #[cfg(feature = "ort-runtime")]
-use crate::models::{
-    onnx::{load_model as load_onnx_model, load_tokenizer, OnnxModel},
-    verify_model_integrity, ALL_MINILM_L6_V2_ONNX_PATH, ALL_MINILM_L6_V2_TOKENIZER_PATH,
-};
 use filemind_core::{config::ModelConfig, models::ModelProfile, FileMindError, Result};
-use std::path::PathBuf;
+#[cfg(not(feature = "ort-runtime"))]
+use filemind_core::{config::ModelConfig, models::ModelProfile, FileMindError, Result};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{error, info, warn};
-
-#[cfg(feature = "ort-runtime")]
-use std::path::Path;
 
 #[cfg(feature = "ort-runtime")]
 use tokenizers::Tokenizer;
@@ -67,6 +62,46 @@ pub enum EmbeddingEngine {
     Pro,
 }
 
+/// Runtime health of the embedding engine.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EngineStatus {
+    /// A real inference engine (Lite or Standard) is loaded and serving.
+    Ready,
+    /// The engine is running in a degraded/non-production state. Carries the
+    /// tier that is actually serving (`active_tier`, e.g. "lite" or "lexical")
+    /// and a human-readable `reason` (e.g. why Standard ONNX was unavailable).
+    Degraded { active_tier: String, reason: String },
+    /// No engine is available.
+    Unavailable,
+}
+
+impl EngineStatus {
+    /// Stable lowercase string form for IPC / UI consumption.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EngineStatus::Ready => "ready",
+            EngineStatus::Degraded { .. } => "degraded",
+            EngineStatus::Unavailable => "unavailable",
+        }
+    }
+
+    /// The tier actually serving, if known (e.g. "lite", "lexical", "test").
+    pub fn active_tier(&self) -> Option<&str> {
+        match self {
+            EngineStatus::Degraded { active_tier, .. } => Some(active_tier.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The degradation reason, if any.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            EngineStatus::Degraded { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+}
+
 /// Configuration for embedding engine selection
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EmbeddingConfig {
@@ -78,6 +113,8 @@ pub struct EmbeddingConfig {
     pub ort_intra_threads: Option<usize>,
     pub ort_inter_threads: Option<usize>,
     pub disable_telemetry: bool,
+    /// Verify model SHA-256 against `data/models/manifest.json` before loading.
+    pub verify_sha256: bool,
 }
 
 impl Default for EmbeddingConfig {
@@ -91,6 +128,7 @@ impl Default for EmbeddingConfig {
             ort_intra_threads: None,
             ort_inter_threads: None,
             disable_telemetry: true,
+            verify_sha256: true,
         }
     }
 }
@@ -333,6 +371,14 @@ pub enum Embedder {
     Standard(OrtEmbedder),
     #[cfg(any(test, feature = "integration-tests"))]
     Test(MockEmbedder),
+    /// A real engine is serving, but in a degraded tier (e.g. Standard ONNX was
+    /// unavailable so Lite is serving). `inner` is the engine actually running.
+    #[cfg(any(feature = "lite", feature = "ort-runtime"))]
+    Degraded {
+        inner: Box<Embedder>,
+        active_tier: String,
+        reason: String,
+    },
 }
 
 impl Embedder {
@@ -356,6 +402,7 @@ impl Embedder {
             ort_intra_threads: None,
             ort_inter_threads: None,
             disable_telemetry: true,
+            verify_sha256: config.verify_sha256,
         };
 
         // Production mode: NEVER use deterministic_test_mode
@@ -379,9 +426,24 @@ impl Embedder {
             if embedding_config.engine == EmbeddingEngine::Lite {
                 Ok(Embedder::Lite(LiteEmbedder::new(embedding_config).await?))
             } else {
-                Ok(Embedder::Standard(
-                    OrtEmbedder::new(embedding_config).await?,
-                ))
+                // Try the Standard ONNX engine; if its DLL/weights are missing or
+                // corrupt, fall back to the real Lite (model2vec-rs) engine and
+                // report Degraded with the active tier + reason. Never emit silent
+                // hash vectors.
+                match OrtEmbedder::new(embedding_config.clone()).await {
+                    Ok(e) => Ok(Embedder::Standard(e)),
+                    Err(err) => {
+                        warn!(
+                            "Standard ONNX engine unavailable ({err}); falling back to Lite (degraded)"
+                        );
+                        let lite = LiteEmbedder::new(embedding_config).await?;
+                        Ok(Embedder::Degraded {
+                            inner: Box::new(Embedder::Lite(lite)),
+                            active_tier: "lite".to_string(),
+                            reason: format!("Standard ONNX unavailable, using Lite: {err}"),
+                        })
+                    }
+                }
             }
         }
 
@@ -415,6 +477,8 @@ impl Embedder {
             Embedder::Standard(e) => e.embedding_dim,
             #[cfg(any(test, feature = "integration-tests"))]
             Embedder::Test(e) => e.embedding_dim,
+            #[cfg(any(feature = "lite", feature = "ort-runtime"))]
+            Embedder::Degraded { inner, .. } => inner.embedding_dim(),
         }
     }
 
@@ -427,6 +491,8 @@ impl Embedder {
             Embedder::Standard(e) => e.profile,
             #[cfg(any(test, feature = "integration-tests"))]
             Embedder::Test(e) => e.profile,
+            #[cfg(any(feature = "lite", feature = "ort-runtime"))]
+            Embedder::Degraded { inner, .. } => inner.profile(),
         }
     }
 
@@ -439,6 +505,37 @@ impl Embedder {
             Embedder::Standard(_) => EmbeddingEngine::Standard,
             #[cfg(any(test, feature = "integration-tests"))]
             Embedder::Test(_) => EmbeddingEngine::Lite,
+            #[cfg(any(feature = "lite", feature = "ort-runtime"))]
+            Embedder::Degraded { inner, .. } => inner.engine(),
+        }
+    }
+
+    /// Runtime health of the active engine.
+    ///
+    /// Real Lite/Standard engines report `Ready`. A `Degraded` wrapper reports
+    /// the active tier + reason. The test/mock embedder (only compiled under
+    /// `cfg(test)` / `integration-tests`) reports `Degraded` so callers can never
+    /// mistake a mocked engine for a production one.
+    pub fn status(&self) -> EngineStatus {
+        match self {
+            #[cfg(feature = "lite")]
+            Embedder::Lite(_) => EngineStatus::Ready,
+            #[cfg(feature = "ort-runtime")]
+            Embedder::Standard(_) => EngineStatus::Ready,
+            #[cfg(any(test, feature = "integration-tests"))]
+            Embedder::Test(_) => EngineStatus::Degraded {
+                active_tier: "test".to_string(),
+                reason: "mock/test embedder active (not a production engine)".to_string(),
+            },
+            #[cfg(any(feature = "lite", feature = "ort-runtime"))]
+            Embedder::Degraded {
+                active_tier,
+                reason,
+                ..
+            } => EngineStatus::Degraded {
+                active_tier: active_tier.clone(),
+                reason: reason.clone(),
+            },
         }
     }
 }
@@ -453,6 +550,8 @@ impl EmbeddingModel for Embedder {
             Embedder::Standard(e) => e.embed_batch(texts).await,
             #[cfg(any(test, feature = "integration-tests"))]
             Embedder::Test(e) => e.embed_batch(texts).await,
+            #[cfg(any(feature = "lite", feature = "ort-runtime"))]
+            Embedder::Degraded { inner, .. } => inner.embed_batch(texts).await,
         }
     }
 
@@ -479,6 +578,83 @@ fn resolve_model_dir(config: &EmbeddingConfig) -> PathBuf {
     })
 }
 
+/// Verify a model file's SHA-256 against the entry in `data/models/manifest.json`.
+///
+/// The manifest lives next to the model directory (i.e. `<model_dir>/../manifest.json`
+/// when `path` is `<model_dir>/<profile>/<filename>`). If the manifest is missing the
+/// check is skipped with a warning so the embedder still loads in minimal deployments.
+fn verify_model_against_manifest(path: &Path, profile: &str, filename: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    // manifest.json sits at the model root, one level above the profile directory.
+    let manifest_path = path
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join("manifest.json"));
+
+    let Some(manifest_path) = manifest_path else {
+        warn!(
+            "manifest.json not locatable for {:?}; skipping SHA-256 check",
+            path
+        );
+        return Ok(());
+    };
+    if !manifest_path.exists() {
+        warn!(
+            "manifest.json not found at {}; skipping SHA-256 check",
+            manifest_path.display()
+        );
+        return Ok(());
+    }
+
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&manifest_path)
+            .map_err(|e| FileMindError::ml(format!("Failed to read manifest: {}", e)))?,
+    )
+    .map_err(|e| FileMindError::ml(format!("Failed to parse manifest: {}", e)))?;
+
+    let expected = manifest
+        .get("profiles")
+        .and_then(|p| p.get(profile))
+        .and_then(|p| p.get("files"))
+        .and_then(|f| f.as_array())
+        .and_then(|files| {
+            files
+                .iter()
+                .find(|f| f.get("filename").and_then(|n| n.as_str()) == Some(filename))
+        })
+        .and_then(|f| f.get("sha256"))
+        .and_then(|s| s.as_str());
+
+    let Some(expected) = expected else {
+        warn!(
+            "no sha256 for {}/{} in manifest; skipping check",
+            profile, filename
+        );
+        return Ok(());
+    };
+
+    let bytes = std::fs::read(path)
+        .map_err(|e| FileMindError::ml(format!("Failed to read {}: {}", path.display(), e)))?;
+    let actual = hex::encode(Sha256::digest(&bytes));
+
+    if !actual.eq_ignore_ascii_case(expected) {
+        error!(
+            "SHA-256 mismatch for {}: expected {}, got {}",
+            path.display(),
+            expected,
+            actual
+        );
+        return Err(FileMindError::ml(format!(
+            "Model integrity check failed for {}: sha256 mismatch",
+            path.display()
+        )));
+    }
+
+    info!("SHA-256 verified for {}", path.display());
+    Ok(())
+}
+
 /// Load tokenizer from file
 #[cfg(feature = "ort-runtime")]
 fn load_tokenizer_from_path(path: &Path) -> Result<Tokenizer> {
@@ -499,25 +675,19 @@ impl OrtEmbedder {
             std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
         }
 
-        // Try embedded model first (for portable distribution)
-        if !ALL_MINILM_L6_V2_ONNX_PATH.is_empty() && !ALL_MINILM_L6_V2_TOKENIZER_PATH.is_empty() {
-            verify_model_integrity().map_err(FileMindError::ml)?;
-
-            return Self::from_embedded(config, embedding_dim, max_seq_len).await;
-        }
-
-        // Fall back to filesystem model
+        // Load model from the filesystem (canonical portable layout).
         let model_dir = resolve_model_dir(&config);
         std::fs::create_dir_all(&model_dir).map_err(FileMindError::Io)?;
 
         let model_name = config.ort_model_name.clone();
-        let onnx_path = model_dir.join(format!("{}.onnx", model_name));
-        let tokenizer_path = model_dir.join(format!("{}.tokenizer.json", model_name));
+        // Canonical portable layout: <model_dir>/model.onnx + <model_dir>/tokenizer.json
+        let onnx_path = model_dir.join("model.onnx");
+        let tokenizer_path = model_dir.join("tokenizer.json");
 
         if !onnx_path.exists() || !tokenizer_path.exists() {
             error!(
                 "Standard model files not found at {:?}. Expected: {} and {}. \
-                Run with --features=build-embedded or download models to {}",
+                Download models into {} (see scripts/fetch_models.ps1)",
                 model_dir,
                 onnx_path.display(),
                 tokenizer_path.display(),
@@ -528,6 +698,12 @@ impl OrtEmbedder {
                 onnx_path.display(),
                 tokenizer_path.display()
             )));
+        }
+
+        // Optional SHA-256 verification against data/models/manifest.json
+        if config.verify_sha256 {
+            verify_model_against_manifest(&onnx_path, "standard", "model.onnx")?;
+            verify_model_against_manifest(&tokenizer_path, "standard", "tokenizer.json")?;
         }
 
         // Load tokenizer
@@ -550,48 +726,6 @@ impl OrtEmbedder {
             model_name,
             embedding_dim,
             EmbeddingEngine::Standard
-        );
-
-        Ok(Self {
-            session: std::sync::Mutex::new(session),
-            tokenizer: Arc::new(tokenizer),
-            config,
-            profile,
-            embedding_dim,
-            max_seq_len,
-        })
-    }
-
-    async fn from_embedded(
-        config: EmbeddingConfig,
-        embedding_dim: usize,
-        max_seq_len: usize,
-    ) -> Result<Self> {
-        let profile = config.profile;
-        // Determine which ONNX model to use based on config
-        let onnx_model = match config.ort_model_name.as_str() {
-            "bge-small-en-v1.5" => OnnxModel::BgeSmall,
-            _ => OnnxModel::MiniLM,
-        };
-
-        let tokenizer_bytes = load_tokenizer(onnx_model)
-            .map_err(|e| FileMindError::ml(format!("Failed to load embedded tokenizer: {}", e)))?;
-        let tokenizer = Tokenizer::from_bytes(&tokenizer_bytes)
-            .map_err(|e| FileMindError::ml(format!("Failed to parse embedded tokenizer: {}", e)))?;
-
-        let model_bytes = load_onnx_model(onnx_model)
-            .map_err(|e| FileMindError::ml(format!("Failed to load embedded ONNX model: {}", e)))?;
-
-        let env = get_ort_env(config.disable_telemetry);
-        let providers = ExecutionProvider::preferred();
-        let intra_threads = config
-            .ort_intra_threads
-            .unwrap_or_else(|| (num_cpus::get() / 2).clamp(1, 4));
-        let session = create_session_with_fallback(env, &model_bytes, &providers, intra_threads)?;
-
-        info!(
-            "Loaded embedded Standard embedding model (dim={})",
-            embedding_dim
         );
 
         Ok(Self {
@@ -777,20 +911,22 @@ impl LiteEmbedder {
         let model: Arc<StaticModel> = if config.lite_model_name == "potion-base-4M"
             || config.lite_model_name == "potion-base-8M"
         {
-            // Use model2vec-rs static model
-            #[cfg(feature = "build-embedded")]
+            // Use model2vec-rs static model from the filesystem (canonical portable layout)
             {
-                use crate::models::model2vec;
-                let model_ref = model2vec::load_potion_base().map_err(|e| {
-                    FileMindError::ml(format!("Failed to load embedded lite model: {}", e))
-                })?;
-                Arc::new((*model_ref).clone())
-            }
-            #[cfg(not(feature = "build-embedded"))]
-            {
-                let model_dir = resolve_model_dir(&config)
-                    .join("lite")
-                    .join(&config.lite_model_name);
+                // <model_dir>/lite/{model.safetensors,tokenizer.json,config.json}
+                let model_dir = resolve_model_dir(&config).join("lite");
+                if config.verify_sha256 {
+                    verify_model_against_manifest(
+                        &model_dir.join("model.safetensors"),
+                        "lite",
+                        "model.safetensors",
+                    )?;
+                    verify_model_against_manifest(
+                        &model_dir.join("tokenizer.json"),
+                        "lite",
+                        "tokenizer.json",
+                    )?;
+                }
                 let model =
                     StaticModel::from_pretrained(&model_dir, None, None, None).map_err(|e| {
                         FileMindError::ml(format!(
@@ -802,9 +938,7 @@ impl LiteEmbedder {
                 Arc::new(model)
             }
         } else {
-            let model_dir = resolve_model_dir(&config)
-                .join("lite")
-                .join(&config.lite_model_name);
+            let model_dir = resolve_model_dir(&config).join("lite");
             let model = StaticModel::from_pretrained(&model_dir, None, None, None)
                 .map_err(|e| FileMindError::ml(format!("Failed to load lite model: {}", e)))?;
             Arc::new(model)
@@ -870,5 +1004,98 @@ mod tests {
     async fn test_embedders_only_in_test_cfg() {
         // This test verifies that MockEmbedder is only available in test cfg
         let _embedder = MockEmbedder::new(ModelProfile::Standard);
+    }
+
+    #[test]
+    fn test_engine_status_degraded_for_mock() {
+        // The mock/test embedder must report Degraded, never Ready.
+        let embedder = Embedder::new_test(ModelProfile::Lite).unwrap();
+        assert_eq!(embedder.status().as_str(), "degraded");
+        match embedder.status() {
+            EngineStatus::Degraded {
+                active_tier,
+                reason,
+            } => {
+                assert_eq!(active_tier, "test");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("expected Degraded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_engine_status_strings() {
+        assert_eq!(EngineStatus::Ready.as_str(), "ready");
+        assert_eq!(
+            EngineStatus::Degraded {
+                active_tier: "lite".into(),
+                reason: "x".into()
+            }
+            .as_str(),
+            "degraded"
+        );
+        assert_eq!(EngineStatus::Unavailable.as_str(), "unavailable");
+        // active_tier / reason accessors.
+        let d = EngineStatus::Degraded {
+            active_tier: "lexical".into(),
+            reason: "no weights".into(),
+        };
+        assert_eq!(d.active_tier(), Some("lexical"));
+        assert_eq!(d.reason(), Some("no weights"));
+        assert_eq!(EngineStatus::Ready.active_tier(), None);
+    }
+
+    /// Prove that a missing/corrupt Standard ONNX model degrades cleanly to the
+    /// real Lite engine (no panic, no mocked vectors). Only compiled when both
+    /// the Lite and ORT features are active (the release/benchmark build).
+    #[cfg(all(feature = "lite", feature = "ort-runtime"))]
+    #[tokio::test]
+    async fn test_missing_standard_weights_degrade_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        // Provide a REAL Lite model under <dir>/lite so the fallback can load it,
+        // but leave <dir>/standard empty so the Standard ONNX engine is missing.
+        let lite_src =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/models/lite");
+        if lite_src.is_dir() {
+            let dst = dir.path().join("lite");
+            std::fs::create_dir_all(&dst).unwrap();
+            for entry in std::fs::read_dir(&lite_src).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), dst.join(entry.file_name())).unwrap();
+            }
+        }
+        // Point at this model dir: Standard weights are absent -> must fall
+        // back to Lite and report Degraded, not error or mock.
+        let config = ModelConfig {
+            profile: ModelProfile::Standard,
+            model_dir: Some(dir.path().to_path_buf()),
+            cache_dir: None,
+            verify_sha256: false,
+            deterministic_test_mode: false,
+        };
+        let embedder = match Embedder::new(&config).await {
+            Ok(e) => e,
+            Err(e) if !lite_src.is_dir() => {
+                // Lite model not present in this checkout; nothing to fall back to.
+                panic!("lite model missing at data/models/lite, cannot run degrade test: {e}");
+            }
+            Err(e) => panic!("should degrade, not fail: {e}"),
+        };
+        match embedder.status() {
+            EngineStatus::Degraded {
+                active_tier,
+                reason,
+            } => {
+                assert_eq!(active_tier, "lite");
+                assert!(reason.to_lowercase().contains("standard"));
+            }
+            other => panic!("expected Degraded fallback to Lite, got {other:?}"),
+        }
+        // The degraded engine still produces real Lite embeddings (no mock).
+        let v = embedder
+            .embed_batch(&["hello world"])
+            .await
+            .expect("lite embed");
+        assert!(!v.is_empty() && !v[0].is_empty());
     }
 }

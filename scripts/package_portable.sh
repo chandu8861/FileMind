@@ -53,8 +53,9 @@ BINARY_PATH="target/${BUILD_MODE}/${BINARY_NAME}"
 [[ ! -f "${BINARY_PATH}" ]] && log_error "Binary not found at ${BINARY_PATH}"
 
 # ---------------------------------------------------------------------------
-# 2. Fetch models + ONNX Runtime into the output data dir
+# 2. Fetch models + ONNX Runtime
 # ---------------------------------------------------------------------------
+# Models go directly into the output data dir (canonical single-copy layout).
 if [[ -f "scripts/fetch_models.sh" ]]; then
     log_info "Fetching embedding models into ${DATA_DIR}..."
     bash scripts/fetch_models.sh --data-dir "${DATA_DIR}"
@@ -62,9 +63,12 @@ else
     log_error "fetch_models.sh not found"
 fi
 
+# Runtime library is fetched into the project cache (NOT the output data dir) so
+# the portable bundle ships exactly one copy, alongside the binary.
+RUNTIME_CACHE="${PROJECT_ROOT}/data/runtime"
 if [[ -f "scripts/fetch_onnxruntime.sh" ]]; then
-    log_info "Fetching ONNX Runtime shared library into ${DATA_DIR}..."
-    bash scripts/fetch_onnxruntime.sh --data-dir "${DATA_DIR}"
+    log_info "Fetching ONNX Runtime shared library into cache (${RUNTIME_CACHE})..."
+    bash scripts/fetch_onnxruntime.sh --data-dir "${PROJECT_ROOT}/data"
 else
     log_warn "fetch_onnxruntime.sh not found. onnxruntime shared library will be missing."
 fi
@@ -80,15 +84,15 @@ cp "${BINARY_PATH}" "${OUTPUT_DIR}/${BINARY_NAME}"
 
 if [[ "${PLATFORM_LIB:-}" == "" ]]; then
     case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*|Windows_NT) RUNTIME_DLL="${DATA_DIR}/runtime/onnxruntime.dll" ;;
-        *)                               RUNTIME_DLL="${DATA_DIR}/runtime/libonnxruntime.so.1" ;;
+        MINGW*|MSYS*|CYGWIN*|Windows_NT) RUNTIME_DLL="${RUNTIME_CACHE}/onnxruntime.dll" ;;
+        *)                               RUNTIME_DLL="${RUNTIME_CACHE}/libonnxruntime.so.1" ;;
     esac
 else
     RUNTIME_DLL="${PLATFORM_LIB}"
 fi
 
 if [[ -f "${RUNTIME_DLL}" ]]; then
-    log_info "Copying onnxruntime shared library..."
+    log_info "Copying onnxruntime shared library (single copy, alongside binary)..."
     cp "${RUNTIME_DLL}" "${OUTPUT_DIR}/onnxruntime.dll"
 else
     log_error "onnxruntime shared library not found at ${RUNTIME_DLL}"

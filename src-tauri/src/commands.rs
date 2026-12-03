@@ -1659,6 +1659,12 @@ pub struct MlPipelineStatus {
     pub initialized: bool,
     pub model_profile: String,
     pub embedding_dim: usize,
+    /// Engine health: "ready" | "degraded" | "unavailable".
+    pub engine_status: String,
+    /// Tier actually serving when `engine_status == "degraded"` (e.g. "lite").
+    pub engine_active_tier: Option<String>,
+    /// Human-readable degradation reason when `engine_status == "degraded"`.
+    pub engine_reason: Option<String>,
 }
 
 /// Get ML pipeline status
@@ -1667,10 +1673,31 @@ pub async fn get_ml_status(state: State<'_, AppState>) -> Result<MlPipelineStatu
     let config = state.config.read().await;
     let pipeline = state.ml_pipeline.read().await;
 
+    let (engine_status, engine_active_tier, engine_reason) = match pipeline.as_ref() {
+        Some(p) => {
+            let s = p.engine_status();
+            (
+                s.as_str().to_string(),
+                s.active_tier().map(|t| t.to_string()),
+                s.reason().map(|r| r.to_string()),
+            )
+        }
+        None => (
+            filemind_ml::embeddings::EngineStatus::Unavailable
+                .as_str()
+                .to_string(),
+            None,
+            None,
+        ),
+    };
+
     Ok(MlPipelineStatus {
         initialized: pipeline.is_some(),
         model_profile: config.model.profile.to_string(),
         embedding_dim: config.model.profile.embedding_dim(),
+        engine_status,
+        engine_active_tier,
+        engine_reason,
     })
 }
 

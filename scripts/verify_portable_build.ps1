@@ -169,6 +169,23 @@ try {
     Assert-Warn "Startup smoke test failed: $_"
 }
 
+# Check 10: Zero duplicate file contents (dedup gate).
+# Two files with identical SHA-256 (and non-trivial size) indicate a redundant
+# copy that bloats the bundle. The manifest models and the runtime library must
+# each appear exactly once.
+$DupGroups = Get-ChildItem -Recurse $PortableDir -File |
+    Where-Object { $_.Length -gt 4096 } |
+    Group-Object { (Get-FileHash -Algorithm SHA256 $_.FullName).Hash } |
+    Where-Object { $_.Count -gt 1 }
+if ($DupGroups) {
+    foreach ($g in $DupGroups) {
+        $names = ($g.Group | ForEach-Object { $_.FullName.Substring($PortableDir.Path.Length).TrimStart('\','/') }) -join ", "
+        Assert-Fail "Duplicate file content ($($g.Name)): $names"
+    }
+} else {
+    Assert-Pass "No duplicate file contents in bundle"
+}
+
 # Summary
 Write-Host ""
 Write-Host "=========================================="

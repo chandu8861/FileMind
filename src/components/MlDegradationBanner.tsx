@@ -8,7 +8,9 @@ interface MlDegradationBannerProps {
 }
 
 export function MlDegradationBanner({ mlStatus, onOpenSettings }: MlDegradationBannerProps) {
-  const degraded = mlStatus?.status === 'degraded'
+  const degraded = mlStatus?.engine_status === 'degraded'
+  const activeTier = mlStatus?.engine_active_tier || 'unknown'
+  const reason = mlStatus?.engine_reason || mlStatus?.engine || 'engine unavailable'
 
   const handleOpenSettings = useCallback(() => {
     onOpenSettings()
@@ -22,7 +24,10 @@ export function MlDegradationBanner({ mlStatus, onOpenSettings }: MlDegradationB
       <div className="flex-1 min-w-0 text-sm">
         <p className="font-semibold">ML Engine Degraded</p>
         <p className="text-xs mt-1">
-          Running in degraded mode ({mlStatus.engine || 'unknown engine'}). Semantic features may be limited.
+          Running on the <span className="font-mono">{activeTier}</span> tier. Semantic features may be limited.
+          {reason && (
+            <span className="ml-2 opacity-80">({reason})</span>
+          )}
           {mlStatus.model_sha256 && (
             <span className="ml-2 font-mono text-[10px]">{mlStatus.model_sha256.slice(0, 16)}…</span>
           )}

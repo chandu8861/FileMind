@@ -12,8 +12,10 @@ filemind-core = { path = "../crates/filemind-core" }
 filemind-store = { path = "../crates/filemind-store" }
 filemind-actions = { path = "../crates/filemind-actions" }
 filemind-extract = { path = "../crates/filemind-extract" }
+filemind-ml = { path = "../crates/filemind-ml", features = ["lite"] }
 
 [dev-dependencies]
 tokio = { workspace = true }
 tempfile = { workspace = true }
 blake3 = { workspace = true }
+anyhow = { workspace = true }

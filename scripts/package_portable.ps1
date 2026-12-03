@@ -127,13 +127,6 @@ if (Test-Path (Join-Path $CacheDataDir "models")) {
     Write-Error "Model cache not found at $CacheDataDir\models"
 }
 
-Write-Info "Copying ONNX Runtime from cache..."
-if (Test-Path (Join-Path $CacheDataDir "runtime")) {
-    Copy-Directory (Join-Path $CacheDataDir "runtime") (Join-Path $DataDir "runtime")
-} else {
-    Write-Error "ONNX Runtime cache not found at $CacheDataDir\runtime"
-}
-
 Write-Info "Copying binary..."
 [System.IO.File]::Copy($BinaryPath, (Join-Path $OutputDir $BinaryName), $true)
 
@@ -142,10 +135,11 @@ if ($IsWindows) {
 } else {
     $RuntimeDllName = "libonnxruntime.so.1"
 }
-$RuntimeDll = Join-Path (Join-Path $DataDir "runtime") $RuntimeDllName
+# Single canonical copy: ship the runtime library once, next to the binary.
+$RuntimeDll = Join-Path (Join-Path $CacheDataDir "runtime") $RuntimeDllName
 if (Test-Path $RuntimeDll) {
-    Write-Info "Copying onnxruntime shared library..."
-    $DestDll = Join-Path $OutputDir "onnxruntime.dll"
+    Write-Info "Copying onnxruntime shared library (single copy, alongside binary)..."
+    $DestDll = Join-Path $OutputDir $RuntimeDllName
     Write-Info "  Source: $RuntimeDll"
     Write-Info "  Dest:   $DestDll"
     try {

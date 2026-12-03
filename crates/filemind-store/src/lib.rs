@@ -328,6 +328,11 @@ mod store {
             let query = query.to_string();
             self.write_blocking(move |conn| {
                 let sanitized = crate::sanitize_fts5_query(&query);
+                // An empty / whitespace-only query has no FTS5 expression; return
+                // no results rather than issuing an invalid `MATCH ''`.
+                if sanitized.is_empty() {
+                    return Ok(Vec::new());
+                }
                 FilesRepo::search_fts(conn, &sanitized, limit)
             })
         }

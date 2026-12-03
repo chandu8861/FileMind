@@ -23,26 +23,24 @@
     "dedup": {
       "exact_precision": 1.0,
       "exact_recall": 1.0,
-      "hardlink_excluded": false,
-      "near_precision": 1.0,
-      "near_recall": 0.0,
-      "cross_format_precision": 0.0,
-      "cross_format_recall": 0.0
+      "hardlink_excluded": true,
+      "fuzzy_precision": 1.0,
+      "fuzzy_recall": 1.0
     },
     "clustering": {
-      "purity": 1.0,
-      "nmi": 0.9595081327825563,
-      "ari": 0.9320388349514563,
+      "purity": 0.8,
+      "nmi": 0.7828402435504165,
+      "ari": 0.6023527970099872,
       "outlier_pct_before": 0.0,
       "outlier_pct_after": 0.0
     },
     "system": {
-      "cold_start_ms": 634.7922,
-      "embed_ms_per_chunk": 7.543033750000001,
-      "idle_rss_mb": 81.39453125,
-      "peak_indexing_rss_mb": 86.13671875,
-      "index_total_ms": 614.8179,
-      "hybrid_p50_ms": 0.7489
+      "cold_start_ms": 466.217,
+      "embed_ms_per_chunk": 4.9149525,
+      "idle_rss_mb": 81.2109375,
+      "peak_indexing_rss_mb": 85.3828125,
+      "index_total_ms": 357.6244,
+      "hybrid_p50_ms": 0.5199
     }
   },
   {
@@ -69,26 +67,24 @@
     "dedup": {
       "exact_precision": 1.0,
       "exact_recall": 1.0,
-      "hardlink_excluded": false,
-      "near_precision": 1.0,
-      "near_recall": 0.0,
-      "cross_format_precision": 0.0,
-      "cross_format_recall": 0.0
+      "hardlink_excluded": true,
+      "fuzzy_precision": 1.0,
+      "fuzzy_recall": 0.75
     },
     "clustering": {
-      "purity": 1.0,
-      "nmi": 0.9587105826093276,
-      "ari": 0.930011862396204,
-      "outlier_pct_before": 0.0,
+      "purity": 0.8,
+      "nmi": 0.8657665362782095,
+      "ari": 0.7042813541287486,
+      "outlier_pct_before": 6.666666666666667,
       "outlier_pct_after": 0.0
     },
     "system": {
-      "cold_start_ms": 155.7671,
-      "embed_ms_per_chunk": 0.05581625,
-      "idle_rss_mb": 62.69921875,
-      "peak_indexing_rss_mb": 64.55078125,
-      "index_total_ms": 123.2107,
-      "hybrid_p50_ms": 0.6066
+      "cold_start_ms": 97.03150000000001,
+      "embed_ms_per_chunk": 0.036180000000000004,
+      "idle_rss_mb": 62.65234375,
+      "peak_indexing_rss_mb": 63.9375,
+      "index_total_ms": 89.74860000000001,
+      "hybrid_p50_ms": 0.3938
     }
   }
 ]

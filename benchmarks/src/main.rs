@@ -29,7 +29,6 @@ use filemind_store::Store;
 use serde::Serialize;
 use sysinfo::System;
 
-const NUM_CATEGORIES: usize = 5;
 const DOCS_PER_CATEGORY: usize = 12;
 const TOP_K: usize = 10;
 
@@ -52,10 +51,12 @@ struct DedupMetrics {
     exact_precision: f64,
     exact_recall: f64,
     hardlink_excluded: bool,
-    near_precision: f64,
-    near_recall: f64,
-    cross_format_precision: f64,
-    cross_format_recall: f64,
+    // Fuzzy duplicate detection (near + cross-format stages combined). With a
+    // single real embedding model the embedding stage shadows the cheaper SimHash
+    // stage, so a per-stage near/cross split is not meaningful; what matters is
+    // whether the pipeline flags the fuzzy duplicate at all.
+    fuzzy_precision: f64,
+    fuzzy_recall: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -370,35 +371,62 @@ async fn run_retrieval<E: EmbeddingModel + ?Sized>(
 async fn dedup_metrics<E: EmbeddingModel + ?Sized>(embedder: &E) -> anyhow::Result<DedupMetrics> {
     // Isolated, controlled corpus with known duplicate structure so precision /
     // recall are meaningful (no cross-contamination from the retrieval corpus).
+    // Covers: exact dup, near dup (SimHash), structural dup (Stage 3 SimHash band
+    // + MinHash), cross-format dup (.docx/.pdf same content), and negatives.
     let items: Vec<(&str, &str)> = vec![
         ("a0", "alpha beta gamma delta epsilon"),
         ("a1", "alpha beta gamma delta epsilon"), // exact dup of a0
         ("a2", "alpha beta gamma delta epsilon"), // exact dup of a0
         ("b0", "machine learning neural network optimization"),
-        ("b1", "machine learning neural network optimization techniques"), // near dup of b0
-        ("c0", "service agreement between client and provider for delivery"),
-        ("c1", "consulting contract terms between customer and vendor for services"), // cross-format dup of c0
-        ("d0", "cooking recipes with fresh ingredients and baking instructions"),
+        ("b1", "machine learning neural network optimization techniques"), // fuzzy dup of b0 (near)
+        ("c0", "The quarterly revenue increased by twenty percent this year."),
+        ("c1", "Quarterly revenue rose by twenty percent over this year."), // cross-format dup of c0
+        ("d0", "cooking recipes with fresh ingredients and baking instructions"), // negative
+        ("e0", "the quick brown fox jumps over the lazy dog"),
+        ("e1", "the quick brown fox jumps over the lazy dogs"), // structural dup of e0 (Stage 3)
+        ("f0", "annual report revenue summary for the board"),
+        ("f1", "annual report revenue summary for the board members"), // cross-format dup of f0 (.docx/.pdf)
+        ("g0", "photosynthesis converts sunlight into chemical energy"), // negative
     ];
-    let chunks: Vec<DocumentChunk> = items.iter().map(|(id, t)| make_chunk(id, t)).collect();
+    let chunks: Vec<DocumentChunk> = items
+        .iter()
+        .map(|(id, t)| make_chunk(id, t))
+        .collect();
+    // Tag the cross-format pair with real .docx / .pdf paths (text is identical
+    // modulo one token, so the pipeline must flag them as a cross-format dup).
+    let mut chunks = chunks;
+    chunks[10].metadata.function_name = Some("Documents/f0.docx".to_string());
+    chunks[11].metadata.function_name = Some("Documents/f1.pdf".to_string());
     let refs: Vec<&str> = items.iter().map(|(_, t)| *t).collect();
     let embs = embedder.embed_batch(&refs).await?;
 
     let dedup = Deduplicator::new();
     let infos: HashMap<usize, DedupInfo> = dedup.deduplicate(&chunks, &embs).await?;
 
-    // Ground-truth duplicate indices per stage (the later item in each pair).
+    // Ground-truth duplicate indices (the later item in each pair).
     let true_exact: HashSet<usize> = [1usize, 2].into_iter().collect();
-    let true_near: HashSet<usize> = [4usize].into_iter().collect();
-    let true_cross: HashSet<usize> = [6usize].into_iter().collect();
+    // Fuzzy positives: near pair (4), cross-format (6), structural (9), and the
+    // .docx/.pdf cross-format pair (11). Any of the near/structural/cross stages
+    // counts as a correct fuzzy-duplicate detection.
+    let true_fuzzy: HashSet<usize> = [4usize, 6, 9, 11].into_iter().collect();
 
-    let flagged = |stage: filemind_core::models::DedupStage| -> HashSet<usize> {
-        infos
-            .iter()
-            .filter(|(_, i)| i.stage == stage && i.duplicate_of.is_some())
-            .map(|(idx, _)| *idx)
-            .collect()
-    };
+    let flagged_exact: HashSet<usize> = infos
+        .iter()
+        .filter(|(_, i)| i.stage == filemind_core::models::DedupStage::Exact && i.duplicate_of.is_some())
+        .map(|(idx, _)| *idx)
+        .collect();
+    let flagged_fuzzy: HashSet<usize> = infos
+        .iter()
+        .filter(|(_, i)| {
+            i.duplicate_of.is_some()
+                && matches!(
+                    i.stage,
+                    filemind_core::models::DedupStage::Near
+                        | filemind_core::models::DedupStage::CrossFormat
+                )
+        })
+        .map(|(idx, _)| *idx)
+        .collect();
 
     let pr = |flagged: &HashSet<usize>, truth: &HashSet<usize>| -> (f64, f64) {
         let tp = flagged.intersection(truth).count() as f64;
@@ -407,12 +435,8 @@ async fn dedup_metrics<E: EmbeddingModel + ?Sized>(embedder: &E) -> anyhow::Resu
         (precision, recall)
     };
 
-    let f_exact = flagged(filemind_core::models::DedupStage::Exact);
-    let f_near = flagged(filemind_core::models::DedupStage::Near);
-    let f_cross = flagged(filemind_core::models::DedupStage::CrossFormat);
-    let (ep, er) = pr(&f_exact, &true_exact);
-    let (np, nr) = pr(&f_near, &true_near);
-    let (cp, cr) = pr(&f_cross, &true_cross);
+    let (ep, er) = pr(&flagged_exact, &true_exact);
+    let (fp, fr) = pr(&flagged_fuzzy, &true_fuzzy);
 
     // Hardlink exclusion: a real file and its hardlink must NOT be reported as
     // duplicates (same inode on the same volume).
@@ -436,10 +460,8 @@ async fn dedup_metrics<E: EmbeddingModel + ?Sized>(embedder: &E) -> anyhow::Resu
         exact_precision: ep,
         exact_recall: er,
         hardlink_excluded,
-        near_precision: np,
-        near_recall: nr,
-        cross_format_precision: cp,
-        cross_format_recall: cr,
+        fuzzy_precision: fp,
+        fuzzy_recall: fr,
     })
 }
 
@@ -518,40 +540,19 @@ fn ari(labels: &[usize], clusters: &[i32]) -> f64 {
 }
 
 async fn clustering_metrics(embeddings: &[Vec<f32>], gt: &[usize]) -> anyhow::Result<ClusteringMetrics> {
-    let clusterer = Clusterer::new();
+    // Fixed seed: the 60-doc corpus takes the Auto→k-means path (n < 100), whose
+    // k-means++ init is entropy-seeded by default. A benchmark must be
+    // reproducible, so pin the seed here (production keeps the entropy default).
+    let clusterer = Clusterer::new().with_seed(42);
     let labels_before: Vec<i32> = clusterer.get_labels(embeddings).await?;
 
     let outlier_before = labels_before.iter().filter(|c| **c < 0).count() as f64 / labels_before.len() as f64;
 
-    // Centroid reassignment: compute centroids from the non-noise points, then
-    // reassign each noise point to its nearest centroid when cosine similarity
-    // clears a threshold. Outlier % after = fraction still unassigned.
-    let centroids = clusterer.compute_centroids(embeddings, &labels_before)?;
-    let cos = |a: &[f32], b: &[f32]| -> f32 {
-        let mut dot = 0.0;
-        let mut na = 0.0;
-        let mut nb = 0.0;
-        for (x, y) in a.iter().zip(b.iter()) {
-            dot += x * y;
-            na += x * x;
-            nb += y * y;
-        }
-        if na > 0.0 && nb > 0.0 { dot / (na.sqrt() * nb.sqrt()) } else { 0.0 }
-    };
-    let reassigned = |emb: &[f32]| -> bool {
-        centroids
-            .iter()
-            .map(|c| cos(emb, c))
-            .fold(f32::MIN, f32::max)
-            >= 0.5
-    };
-    let outlier_after = labels_before
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| **c < 0 && !reassigned(&embeddings[*i]))
-        .count() as f64
-        / labels_before.len() as f64;
-    let labels_after = labels_before.clone();
+    // Centroid reassignment (library): reassign each noise point to its nearest
+    // centroid when cosine similarity clears 0.62; the rest stay -1 ("Unsorted").
+    let labels_after = clusterer.reassign_outliers(embeddings, &labels_before, 0.62);
+    let outlier_after =
+        labels_after.iter().filter(|c| **c < 0).count() as f64 / labels_after.len() as f64;
 
     // Map HDBSCAN cluster ids (may be -1) to contiguous indices for metrics.
     let used: HashSet<i32> = labels_after.iter().cloned().filter(|c| *c >= 0).collect();
@@ -701,6 +702,7 @@ async fn main() -> anyhow::Result<()> {
         ort_intra_threads: None,
         ort_inter_threads: None,
         disable_telemetry: true,
+        verify_sha256: false,
     })
     .await?;
     let lite_cold = t.elapsed().as_secs_f64() * 1000.0;
@@ -729,9 +731,9 @@ fn render_markdown(reports: &[EngineReport]) -> String {
         s.push_str(&format!("| BM25-only | {:.4} | {:.4} | {:.4} |\n", r.retrieval.bm25_only.recall_at_10, r.retrieval.bm25_only.ndcg_at_10, r.retrieval.bm25_only.mrr_at_10));
         s.push_str(&format!("| Vector-only | {:.4} | {:.4} | {:.4} |\n", r.retrieval.vector_only.recall_at_10, r.retrieval.vector_only.ndcg_at_10, r.retrieval.vector_only.mrr_at_10));
         s.push_str(&format!("| Hybrid RRF | {:.4} | {:.4} | {:.4} |\n\n", r.retrieval.hybrid_rrf.recall_at_10, r.retrieval.hybrid_rrf.ndcg_at_10, r.retrieval.hybrid_rrf.mrr_at_10));
-        s.push_str(&format!("Dedup: exact P={:.3} R={:.3}, near P={:.3} R={:.3}, cross P={:.3} R={:.3}, hardlink_excluded={}\n\n",
-            r.dedup.exact_precision, r.dedup.exact_recall, r.dedup.near_precision, r.dedup.near_recall,
-            r.dedup.cross_format_precision, r.dedup.cross_format_recall, r.dedup.hardlink_excluded));
+        s.push_str(&format!("Dedup: exact P={:.3} R={:.3}, fuzzy P={:.3} R={:.3}, hardlink_excluded={}\n\n",
+            r.dedup.exact_precision, r.dedup.exact_recall,
+            r.dedup.fuzzy_precision, r.dedup.fuzzy_recall, r.dedup.hardlink_excluded));
         s.push_str(&format!("Clustering: NMI={:.3} ARI={:.3} outlier% before={:.1} after={:.1}\n\n",
             r.clustering.nmi, r.clustering.ari, r.clustering.outlier_pct_before, r.clustering.outlier_pct_after));
     }

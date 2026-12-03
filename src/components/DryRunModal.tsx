@@ -29,8 +29,6 @@ export function DryRunModal({ open, onClose }: DryRunModalProps) {
   const { mode, plan, dryRun, executing, error, setMode, setPlan, runDryRun, executePlan, reset } =
     useDryRunStore()
 
-  if (!open) return null
-
   const operations = plan?.operations ?? []
   const isShortcut = mode === 'shortcut'
 
@@ -50,6 +48,12 @@ export function DryRunModal({ open, onClose }: DryRunModalProps) {
 
   const reclaimed = dryRun?.reclaimed_space ?? 0
   const affected = dryRun?.affected_files ?? 0
+
+  // NOTE: all hooks must run unconditionally (Rules of Hooks). The early return
+  // for a closed modal is placed *after* every hook so that toggling `open`
+  // false -> true does not change the hook count (which would throw React #310
+  // and trip the workspace ErrorBoundary).
+  if (!open) return null
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -190,7 +194,10 @@ export function DryRunModal({ open, onClose }: DryRunModalProps) {
           {/* Actions */}
           <div className="flex flex-col sm:flex-row gap-3 justify-end">
             <button
-              onClick={reset}
+              onClick={() => {
+                reset()
+                onClose()
+              }}
               className="px-4 py-2 bg-secondary text-secondary-foreground rounded text-sm hover:bg-secondary/90"
             >
               Cancel
