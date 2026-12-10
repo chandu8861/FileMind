@@ -12,8 +12,6 @@ use ignore::{WalkBuilder, WalkState};
 use num_cpus;
 use rayon::prelude::*;
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},

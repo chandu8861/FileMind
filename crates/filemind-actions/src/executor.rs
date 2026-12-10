@@ -722,7 +722,7 @@ impl ActionExecutor {
         }
         #[cfg(target_os = "macos")]
         {
-            use std::io::Write;
+            use tokio::io::AsyncWriteExt;
             let mut child = tokio::process::Command::new("pbcopy")
                 .stdin(std::process::Stdio::piped())
                 .spawn()?;
@@ -733,7 +733,7 @@ impl ActionExecutor {
         }
         #[cfg(target_os = "linux")]
         {
-            use std::io::Write;
+            use tokio::io::AsyncWriteExt;
             let mut child = tokio::process::Command::new("xclip")
                 .args(["-selection", "clipboard"])
                 .stdin(std::process::Stdio::piped())
