@@ -7,6 +7,9 @@ on:
     branches: [main, develop]
   release:
     types: [published]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 0'  # Weekly Sunday 2 AM UTC
 
 env:
   CARGO_TERM_COLOR: always
@@ -216,9 +219,7 @@ jobs:
 
   schedule:
     name: Scheduled Benchmarks
-    on:
-      schedule:
-        - cron: '0 2 * * 0'  # Weekly Sunday 2 AM UTC
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
