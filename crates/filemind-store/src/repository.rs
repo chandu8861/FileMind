@@ -90,8 +90,29 @@ impl RootsRepo {
     }
 
     pub fn remove(conn: &Connection, id: i64) -> FMResult<()> {
-        conn.execute("DELETE FROM roots WHERE id = ?", [id])?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE virtual_folders SET owner_root_id = NULL WHERE owner_root_id = ?",
+            [id],
+        )?;
+        tx.execute("DELETE FROM files WHERE root_id = ?", [id])?;
+        tx.execute("DELETE FROM roots WHERE id = ?", [id])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub fn update(
+        conn: &Connection,
+        id: i64,
+        abs_path: &str,
+        label: Option<&str>,
+    ) -> FMResult<Root> {
+        conn.execute(
+            "UPDATE roots SET abs_path = ?, label = ? WHERE id = ?",
+            (abs_path, label, id),
+        )?;
+        Self::get_by_id(conn, id)?
+            .ok_or_else(|| FileMindError::Internal("Root not found after update".to_string()))
     }
 
     pub fn update_last_scan(conn: &Connection, id: i64, timestamp: i64) -> FMResult<()> {
@@ -245,8 +266,8 @@ impl FilesRepo {
 
     pub fn get_duplicates_by_size(conn: &Connection) -> FMResult<Vec<Vec<File>>> {
         let mut stmt = conn.prepare(
-            "SELECT * FROM files WHERE size_bytes > 0 AND id IN (
-                SELECT id FROM files WHERE size_bytes > 0
+            "SELECT * FROM files WHERE size_bytes IN (
+                SELECT size_bytes FROM files WHERE size_bytes > 0
                 GROUP BY size_bytes HAVING COUNT(*) > 1
             ) ORDER BY size_bytes, abs_path",
         )?;
@@ -461,10 +482,26 @@ impl FilesRepo {
         Ok(results)
     }
 
-    /// Get files without embeddings (for reindexing)
+    /// Get all files assigned to a cluster (including child clusters if parent container)
+    pub fn get_by_cluster(conn: &Connection, cluster_id: i64) -> FMResult<Vec<File>> {
+        let mut stmt = conn.prepare(
+            "SELECT * FROM files
+             WHERE cluster_id = ?1
+                OR cluster_id IN (SELECT id FROM clusters WHERE parent_cluster_id = ?1)
+             ORDER BY filename COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([cluster_id], Self::row_to_file)?;
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row.map_err(map_row_err)?);
+        }
+        Ok(results)
+    }
+
+    /// Get all files without embeddings (for reindexing)
     pub fn get_without_embeddings(conn: &Connection) -> FMResult<Vec<File>> {
         let mut stmt = conn.prepare(
-            "SELECT * FROM files WHERE doc_vector IS NULL OR status != 'indexed' ORDER BY id",
+            "SELECT * FROM files WHERE (doc_vector IS NULL AND status != 'metadata_only') OR status NOT IN ('indexed', 'metadata_only') ORDER BY id",
         )?;
         let rows = stmt.query_map([], Self::row_to_file)?;
         let mut results = Vec::new();
@@ -909,20 +946,23 @@ impl ClustersRepo {
     pub fn upsert(conn: &Connection, cluster: &Cluster) -> FMResult<i64> {
         conn.execute(
             r#"
-            INSERT INTO clusters (id, label, top_keywords_json, centroid_vec, file_count, is_user_renamed, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO clusters (id, label, top_keywords_json, centroid_vec, file_count, is_user_renamed, updated_at, virtual_folder_id, parent_cluster_id, depth)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 label = excluded.label,
                 top_keywords_json = excluded.top_keywords_json,
                 centroid_vec = excluded.centroid_vec,
                 file_count = excluded.file_count,
                 is_user_renamed = excluded.is_user_renamed,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                virtual_folder_id = excluded.virtual_folder_id,
+                parent_cluster_id = excluded.parent_cluster_id,
+                depth = excluded.depth
             "#,
             params![
                 cluster.id, cluster.label, cluster.top_keywords_json,
                 cluster.centroid_vec, cluster.file_count, cluster.is_user_renamed,
-                cluster.updated_at
+                cluster.updated_at, cluster.virtual_folder_id, cluster.parent_cluster_id, cluster.depth
             ],
         )?;
         Ok(cluster.id)
@@ -956,6 +996,9 @@ impl ClustersRepo {
             file_count: row.get(4)?,
             is_user_renamed: row.get(5)?,
             updated_at: row.get(6)?,
+            virtual_folder_id: row.get(7)?,
+            parent_cluster_id: row.get(8)?,
+            depth: row.get(9)?,
         })
     }
 }
@@ -1814,5 +1857,114 @@ mod tests {
         assert_eq!(sanitize_fts5_query("😀"), "\"😀\"");
         // Empty / whitespace-only input yields an empty (valid) query.
         assert_eq!(sanitize_fts5_query("   "), "");
+    }
+
+    #[test]
+    fn test_remove_root_cascades_cleanly() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        crate::migrations::run_migrations(&conn).unwrap();
+
+        let root = RootsRepo::add(&conn, "C:\\temp\\watched", Some("Watched")).unwrap();
+
+        conn.execute(
+            "INSERT INTO files (root_id, rel_path, abs_path, parent_rel_path, filename, extension, size_bytes, mtime_ns, status)
+             VALUES (?, 'doc.txt', 'C:\\temp\\watched\\doc.txt', '', 'doc.txt', 'txt', 128, 1000, 'indexed')",
+            [root.id],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO chunks (file_id, chunk_index, content) VALUES (?, 0, 'invoice total amount')",
+            [file_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO file_index_state (file_id, state, updated_at, created_at) VALUES (?, 'indexed', 1000, 1000)",
+            [file_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO user_feedback (file_id, action_type, predicted_target, chosen_target, created_at) VALUES (?, 'move', 'Finance', 'Invoices', 1000)",
+            [file_id],
+        )
+        .unwrap();
+
+        RootsRepo::remove(&conn, root.id).unwrap();
+
+        let root_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM roots WHERE id = ?", [root.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let file_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM files WHERE root_id = ?",
+                [root.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let chunk_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM chunks WHERE file_id = ?",
+                [file_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let fts_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(root_count, 0);
+        assert_eq!(file_count, 0);
+        assert_eq!(chunk_count, 0);
+        assert_eq!(fts_count, 0);
+    }
+
+    #[test]
+    fn test_remove_root_legacy_no_action_fk() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE roots (id INTEGER PRIMARY KEY, abs_path TEXT NOT NULL, label TEXT, volume_id TEXT, enabled INTEGER DEFAULT 1, last_scan_at INTEGER);
+             CREATE TABLE virtual_folders (id INTEGER PRIMARY KEY, name TEXT, owner_root_id INTEGER REFERENCES roots(id) ON DELETE SET NULL);
+             CREATE TABLE files (id INTEGER PRIMARY KEY, root_id INTEGER REFERENCES roots(id), abs_path TEXT);",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO roots (id, abs_path) VALUES (1, 'C:\\legacy')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO files (id, root_id, abs_path) VALUES (10, 1, 'C:\\legacy\\a.txt')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO virtual_folders (id, name, owner_root_id) VALUES (5, 'Shortcut', 1)",
+            [],
+        )
+        .unwrap();
+
+        RootsRepo::remove(&conn, 1).unwrap();
+
+        let roots_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))
+            .unwrap();
+        let files_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        let vf_owner: Option<i64> = conn
+            .query_row(
+                "SELECT owner_root_id FROM virtual_folders WHERE id = 5",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(roots_left, 0);
+        assert_eq!(files_left, 0);
+        assert_eq!(vf_owner, None);
     }
 }

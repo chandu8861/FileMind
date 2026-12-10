@@ -168,6 +168,19 @@ fn get_ort_env(disable_telemetry: bool) -> &'static Environment {
                 }
             }
             candidates.push(PathBuf::from("data").join("runtime").join(lib_name));
+            candidates.push(
+                PathBuf::from("..")
+                    .join("data")
+                    .join("runtime")
+                    .join(lib_name),
+            );
+            candidates.push(
+                PathBuf::from("..")
+                    .join("..")
+                    .join("data")
+                    .join("runtime")
+                    .join(lib_name),
+            );
             if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
                 std::env::set_var("ORT_DYLIB_PATH", &found);
             }
@@ -609,10 +622,15 @@ fn resolve_model_dir(config: &EmbeddingConfig) -> PathBuf {
         return default_dir;
     }
 
-    // Fallback to workspace/portable ./data/models when running in dev or alongside data/
-    let local_data_models = PathBuf::from("data").join("models");
-    if has_models(&local_data_models) {
-        return local_data_models;
+    // Fallback to workspace/portable ./data/models or ../data/models (when CWD is src-tauri/)
+    for rel in [
+        PathBuf::from("data").join("models"),
+        PathBuf::from("..").join("data").join("models"),
+        PathBuf::from("..").join("..").join("data").join("models"),
+    ] {
+        if has_models(&rel) {
+            return rel;
+        }
     }
 
     if let Ok(exe) = std::env::current_exe() {
@@ -656,11 +674,13 @@ fn verify_model_against_manifest(path: &Path, profile: &str, filename: &str) -> 
         return Ok(());
     }
 
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&manifest_path)
-            .map_err(|e| FileMindError::ml(format!("Failed to read manifest: {}", e)))?,
-    )
-    .map_err(|e| FileMindError::ml(format!("Failed to parse manifest: {}", e)))?;
+    let raw_manifest = std::fs::read(&manifest_path)
+        .map_err(|e| FileMindError::ml(format!("Failed to read manifest: {}", e)))?;
+    let manifest_bytes = raw_manifest
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(&raw_manifest);
+    let manifest: serde_json::Value = serde_json::from_slice(manifest_bytes)
+        .map_err(|e| FileMindError::ml(format!("Failed to parse manifest: {}", e)))?;
 
     let expected = manifest
         .get("profiles")
@@ -738,7 +758,10 @@ impl OrtEmbedder {
                 standard_dir.join("tokenizer.json"),
             )
         } else {
-            (model_dir.join("model.onnx"), model_dir.join("tokenizer.json"))
+            (
+                model_dir.join("model.onnx"),
+                model_dir.join("tokenizer.json"),
+            )
         };
 
         if !onnx_path.exists() || !tokenizer_path.exists() {
@@ -917,21 +940,34 @@ impl EmbeddingModel for OrtEmbedder {
             .map(|e| e.get_attention_mask().iter().map(|&x| x as i64).collect())
             .collect();
 
-        // Pad all sequences in the batch to a uniform length (the ONNX graph
-        // requires a rectangular [batch, seq] tensor). Padding positions get
-        // attention_mask = 0 and are excluded from mean pooling downstream.
-        let max_len = input_ids.iter().map(|s| s.len()).max().unwrap_or(0);
+        // Pad/truncate all sequences in the batch to a uniform length <= max_seq_len
+        // (the ONNX graph requires [batch, seq] with seq <= position_embeddings size).
+        let max_len = input_ids
+            .iter()
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0)
+            .min(self.max_seq_len)
+            .max(1);
         let input_ids: Vec<Vec<i64>> = input_ids
             .into_iter()
             .map(|mut s| {
-                s.resize(max_len, 0);
+                if s.len() > max_len {
+                    s.truncate(max_len);
+                } else {
+                    s.resize(max_len, 0);
+                }
                 s
             })
             .collect();
         let attention_mask: Vec<Vec<i64>> = attention_mask
             .into_iter()
             .map(|mut s| {
-                s.resize(max_len, 0);
+                if s.len() > max_len {
+                    s.truncate(max_len);
+                } else {
+                    s.resize(max_len, 0);
+                }
                 s
             })
             .collect();

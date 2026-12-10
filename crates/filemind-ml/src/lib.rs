@@ -8,6 +8,10 @@ pub mod models;
 pub mod summarization;
 pub mod tokenizer;
 
+// Re-export for testing
+#[cfg(test)]
+pub use embeddings::MockEmbedder;
+
 use filemind_core::{models::FileCategory, Result};
 use filemind_extract::DocumentChunk;
 use std::sync::Arc;

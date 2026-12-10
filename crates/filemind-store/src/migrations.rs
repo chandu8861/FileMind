@@ -24,6 +24,7 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     let target_version = crate::SCHEMA_VERSION;
 
     if current_version >= target_version {
+        ensure_fts_tables_exist(conn)?;
         return Ok(());
     }
 
@@ -36,6 +37,7 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
             4 => migration_v4_chunk_vector_tables(conn)?,
             5 => migration_v5_virtual_folders_semantic_links(conn)?,
             6 => migration_v6_user_feedback(conn)?,
+            7 => migration_v7_hierarchical_clusters(conn)?,
             _ => {
                 return Err(FileMindError::config(format!(
                     "Unknown migration version: {}",
@@ -52,6 +54,130 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
 
         tracing::info!("Applied migration v{}", version);
     }
+
+    ensure_fts_tables_exist(conn)?;
+    Ok(())
+}
+
+/// Ensure FTS5 virtual tables and triggers exist even on older databases
+/// created before `files_fts` / `chunks_fts` were added to v1.
+fn ensure_fts_tables_exist(conn: &Connection) -> Result<()> {
+    let files_fts_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='files_fts')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    // Always ensure triggers are correct - drop existing ones first to handle case where
+    // table was recreated but triggers still reference old (non-existent) table
+    conn.execute_batch(
+        r#"
+        DROP TRIGGER IF EXISTS files_fts_insert;
+        DROP TRIGGER IF EXISTS files_fts_update;
+        DROP TRIGGER IF EXISTS files_fts_delete;
+        "#,
+    )?;
+
+    if !files_fts_exists {
+        tracing::warn!("files_fts table missing; creating and backfilling from files");
+        conn.execute_batch(
+            r#"
+            CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+                filename,
+                rel_path,
+                text_preview,
+                keywords_json,
+                tokenize='porter unicode61'
+            );
+
+            INSERT INTO files_fts(rowid, filename, rel_path, text_preview, keywords_json)
+            SELECT id, filename, rel_path, COALESCE(text_preview, ''), COALESCE(keywords_json, '')
+            FROM files;
+            "#,
+        )?;
+    }
+
+    // Create triggers (always, after ensuring table exists)
+    conn.execute_batch(
+        r#"
+        CREATE TRIGGER files_fts_insert AFTER INSERT ON files BEGIN
+            INSERT INTO files_fts(rowid, filename, rel_path, text_preview, keywords_json)
+            VALUES (new.id, new.filename, new.rel_path, COALESCE(new.text_preview, ''), COALESCE(new.keywords_json, ''));
+        END;
+
+        CREATE TRIGGER files_fts_update AFTER UPDATE ON files BEGIN
+            DELETE FROM files_fts WHERE rowid = old.id;
+            INSERT INTO files_fts(rowid, filename, rel_path, text_preview, keywords_json)
+            VALUES (new.id, new.filename, new.rel_path, COALESCE(new.text_preview, ''), COALESCE(new.keywords_json, ''));
+        END;
+
+        CREATE TRIGGER files_fts_delete AFTER DELETE ON files BEGIN
+            DELETE FROM files_fts WHERE rowid = old.id;
+        END;
+        "#,
+    )?;
+
+    let chunks_fts_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    // Always ensure triggers are correct - drop existing ones first
+    conn.execute_batch(
+        r#"
+        DROP TRIGGER IF EXISTS chunks_fts_insert;
+        DROP TRIGGER IF EXISTS chunks_fts_update;
+        DROP TRIGGER IF EXISTS chunks_fts_delete;
+        "#,
+    )?;
+
+    if !chunks_fts_exists {
+        tracing::warn!("chunks_fts table missing; creating and backfilling from chunks");
+        conn.execute_batch(
+            r#"
+            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                content,
+                filename,
+                keywords,
+                tokenize='porter unicode61'
+            );
+
+            INSERT INTO chunks_fts(rowid, content, filename, keywords)
+            SELECT c.id, c.content, f.filename, f.keywords_json
+            FROM chunks c
+            LEFT JOIN files f ON f.id = c.file_id;
+            "#,
+        )?;
+    }
+
+    // Create triggers (always, after ensuring table exists)
+    conn.execute_batch(
+        r#"
+        CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks BEGIN
+            INSERT INTO chunks_fts(rowid, content, filename, keywords)
+            VALUES (new.id, new.content,
+                    (SELECT filename FROM files WHERE id = new.file_id),
+                    (SELECT keywords_json FROM files WHERE id = new.file_id));
+        END;
+
+        CREATE TRIGGER chunks_fts_update AFTER UPDATE ON chunks BEGIN
+            DELETE FROM chunks_fts WHERE rowid = old.id;
+            INSERT INTO chunks_fts(rowid, content, filename, keywords)
+            VALUES (new.id, new.content,
+                    (SELECT filename FROM files WHERE id = new.file_id),
+                    (SELECT keywords_json FROM files WHERE id = new.file_id));
+        END;
+
+        CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN
+            DELETE FROM chunks_fts WHERE rowid = old.id;
+        END;
+        "#,
+    )?;
 
     Ok(())
 }
@@ -289,6 +415,40 @@ fn migration_v6_user_feedback(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_user_feedback_created ON user_feedback(created_at);
         "#,
     )?;
+    Ok(())
+}
+
+/// Migration v7: Hierarchical Smart Folders
+/// Adds virtual_folder_id to clusters table for linking clusters to virtual folders,
+/// and adds parent_cluster_id and depth for hierarchical clustering.
+fn migration_v7_hierarchical_clusters(conn: &Connection) -> Result<()> {
+    // Add missing columns to clusters table
+    let alter_clusters = [
+        "ALTER TABLE clusters ADD COLUMN virtual_folder_id INTEGER REFERENCES virtual_folders(id) ON DELETE SET NULL",
+        "ALTER TABLE clusters ADD COLUMN parent_cluster_id INTEGER REFERENCES clusters(id) ON DELETE SET NULL",
+        "ALTER TABLE clusters ADD COLUMN depth INTEGER DEFAULT 0",
+    ];
+
+    for stmt in alter_clusters {
+        let _ = conn.execute(stmt, []);
+    }
+
+    // Create indexes for hierarchical clusters
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clusters_virtual_folder ON clusters(virtual_folder_id)",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clusters_parent ON clusters(parent_cluster_id)",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clusters_depth ON clusters(depth)",
+        [],
+    )?;
+
     Ok(())
 }
 
@@ -586,7 +746,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
 
-        // schema_version must be 6
+        // schema_version must be 7 (v7 adds hierarchical clusters)
         let version: i32 = conn
             .query_row(
                 "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'",
@@ -594,7 +754,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         // user_feedback columns must enforce NOT NULL on action_type/chosen_target/created_at
         let notnull: Vec<String> = conn
@@ -638,5 +798,38 @@ mod tests {
         let fetched = UserFeedbackRepo::get_for_file(&conn, 1).unwrap();
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].chosen_target, "reports");
+    }
+
+    #[test]
+    fn test_ensure_fts_tables_repairs_legacy_db() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        run_migrations(&conn).unwrap();
+
+        // Insert a root and file first, then simulate an older DB missing files_fts
+        conn.execute("INSERT INTO roots (abs_path) VALUES ('/tmp/legacy')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO files (root_id, rel_path, abs_path, parent_rel_path, filename, size_bytes, mtime_ns, status)
+             VALUES (1, 'report.txt', '/tmp/legacy/report.txt', '', 'report.txt', 10, 0, 'discovered')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("DROP TABLE files_fts;").unwrap();
+
+        // Re-running migrations at latest schema_version must recreate and backfill files_fts
+        run_migrations(&conn).unwrap();
+
+        let hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'report'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+
+        // Deleting root must succeed cleanly without 'no such table: files_fts'
+        conn.execute("DELETE FROM roots WHERE id = 1", []).unwrap();
     }
 }

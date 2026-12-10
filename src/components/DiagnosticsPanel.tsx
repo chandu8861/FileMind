@@ -1,5 +1,17 @@
-import { useEffect } from 'react'
-import { useDiagnosticsStore } from '../stores'
+import { useEffect, useState } from 'react'
+import {
+  useDiagnosticsStore,
+  useWatchedFoldersStore,
+  useClustersStore,
+  useDuplicatesStore,
+  useStorageStore,
+} from '../stores'
+import {
+  createSamplePlayground,
+  runPlaygroundE2ECheck,
+  cleanupSamplePlayground,
+} from '../hooks/useTauriApi'
+import type { FileIndexState, PlaygroundSetupResult, PlaygroundE2EReport } from '../types/tauri'
 import {
   Download,
   HardDrive,
@@ -12,7 +24,6 @@ import {
   Clock,
   HardDrive as DriveIcon,
 } from 'lucide-react'
-import type { FileIndexState } from '../types/tauri'
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
@@ -48,6 +59,68 @@ export function DiagnosticsPanel() {
     optimize,
     exportBundle,
   } = useDiagnosticsStore()
+  const { fetch: fetchWatched } = useWatchedFoldersStore()
+  const { fetch: fetchClusters } = useClustersStore()
+  const { fetch: fetchDuplicates } = useDuplicatesStore()
+  const { fetch: fetchStorage } = useStorageStore()
+
+  const [playgroundSetup, setPlaygroundSetup] = useState<PlaygroundSetupResult | null>(null)
+  const [playgroundReport, setPlaygroundReport] = useState<PlaygroundE2EReport | null>(null)
+  const [playgroundBusy, setPlaygroundBusy] = useState(false)
+  const [playgroundError, setPlaygroundError] = useState<string | null>(null)
+
+  const handleCreatePlayground = async () => {
+    setPlaygroundBusy(true)
+    setPlaygroundError(null)
+    setPlaygroundReport(null)
+    try {
+      const res = await createSamplePlayground()
+      setPlaygroundSetup(res)
+      fetchWatched()
+      fetchClusters()
+      fetchDuplicates()
+      fetchStorage()
+      fetch()
+    } catch (e) {
+      setPlaygroundError(String(e))
+    } finally {
+      setPlaygroundBusy(false)
+    }
+  }
+
+  const handleRunPlaygroundCheck = async () => {
+    if (!playgroundSetup) return
+    setPlaygroundBusy(true)
+    setPlaygroundError(null)
+    try {
+      const report = await runPlaygroundE2ECheck(playgroundSetup.folder_path)
+      setPlaygroundReport(report)
+    } catch (e) {
+      setPlaygroundError(String(e))
+    } finally {
+      setPlaygroundBusy(false)
+    }
+  }
+
+  const handleCleanupPlayground = async () => {
+    if (!playgroundSetup) return
+    setPlaygroundBusy(true)
+    setPlaygroundError(null)
+    try {
+      await cleanupSamplePlayground(playgroundSetup.folder_path)
+      setPlaygroundSetup(null)
+      setPlaygroundReport(null)
+      fetchWatched()
+      fetchClusters()
+      fetchDuplicates()
+      fetchStorage()
+      fetch()
+    } catch (e) {
+      setPlaygroundError(String(e))
+    } finally {
+      setPlaygroundBusy(false)
+    }
+  }
 
   useEffect(() => {
     fetch()
@@ -267,6 +340,78 @@ export function DiagnosticsPanel() {
               <span className="text-xs text-red-600 bg-red-100 px-2 py-1 rounded">Export failed</span>
             )}
           </div>
+        </div>
+
+        {/* Sample Playground & Live E2E Self-Check */}
+        <div className="bg-card border border-border rounded-lg p-4 space-y-3">
+          <div>
+            <h3 className="font-semibold text-sm">Sample Playground &amp; Live E2E Check</h3>
+            <p className="text-xs text-muted-foreground">
+              Generate a multi-topic sample folder (research papers, invoices, duplicates, meeting notes, .exe), index it with real ML embeddings, and verify Keyword, Semantic, Hybrid, Duplicates, and Smart Folders end-to-end.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleCreatePlayground}
+              disabled={playgroundBusy}
+              className="px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm disabled:opacity-50"
+            >
+              {playgroundBusy ? 'Running...' : '1. Create & Index Sample Playground'}
+            </button>
+            <button
+              onClick={handleRunPlaygroundCheck}
+              disabled={playgroundBusy || !playgroundSetup}
+              className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm disabled:opacity-50"
+            >
+              2. Run Live E2E Self-Check
+            </button>
+            {playgroundSetup && (
+              <button
+                onClick={handleCleanupPlayground}
+                disabled={playgroundBusy}
+                className="px-3 py-1.5 bg-destructive/10 text-destructive border border-destructive/20 rounded text-sm disabled:opacity-50"
+              >
+                Clean Up Sample
+              </button>
+            )}
+          </div>
+
+          {playgroundError && (
+            <div className="p-2 bg-destructive/10 border border-destructive/20 rounded text-xs text-destructive">
+              {playgroundError}
+            </div>
+          )}
+
+          {playgroundSetup && (
+            <div className="text-xs text-muted-foreground bg-muted/50 p-2.5 rounded">
+              Playground folder: <span className="font-mono">{playgroundSetup.folder_path}</span> — {playgroundSetup.files_created} files created, {playgroundSetup.files_indexed} indexed, {playgroundSetup.clusters_created} Smart Folders.
+            </div>
+          )}
+
+          {playgroundReport && (
+            <div className="space-y-1.5 pt-1">
+              <div className="text-xs font-medium flex items-center justify-between">
+                <span>
+                  Overall: {playgroundReport.all_passed ? 'ALL CHECKS PASSED' : 'SOME CHECKS FAILED'}
+                </span>
+                <span className="text-muted-foreground">{playgroundReport.total_duration_ms}ms</span>
+              </div>
+              {playgroundReport.checks.map((chk, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center justify-between text-xs p-2 rounded border border-border bg-background"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium">
+                      {chk.passed ? '✅' : '❌'} {chk.name}
+                    </span>
+                    <p className="text-muted-foreground truncate">{chk.detail}</p>
+                  </div>
+                  <span className="text-muted-foreground font-mono shrink-0 ml-2">{chk.duration_ms}ms</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -16,10 +16,12 @@ windows = { icon = "icons/icon.ico" }
 icon = "icons/icon.ico"
 
 [dependencies]
-tauri = { version = "2.0", features = [] }
+tauri = { version = "2.0", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.0"
 tauri-plugin-shell = "2.0"
 tauri-plugin-opener = "2.0"
+tauri-plugin-single-instance = "2.0"
+tauri-plugin-global-shortcut = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "1.0"
@@ -27,15 +29,21 @@ anyhow = "1.0"
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ignore = "0.4"
 uuid = { workspace = true }
 sysinfo = { workspace = true }
 chrono = { workspace = true }
+dirs = { workspace = true }
+winreg = { version = "0.52", optional = true }
 filemind-core = { path = "../crates/filemind-core" }
 filemind-store = { path = "../crates/filemind-store" }
 filemind-scanner = { path = "../crates/filemind-scanner" }
 filemind-extract = { path = "../crates/filemind-extract" }
 filemind-ml = { path = "../crates/filemind-ml", features = ["ort-runtime"] }
 filemind-actions = { path = "../crates/filemind-actions" }
+
+[target.'cfg(windows)'.dependencies]
+winreg = { version = "0.52" }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

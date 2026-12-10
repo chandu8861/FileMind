@@ -197,16 +197,18 @@ reflect wall-clock run-to-run variance.
 3. **Full-stack E2E** (`scripts/run-e2e-cdp.ps1`, WebView2/CDP) is available for release-candidate
    verification against the real Tauri backend; the mocked 35/35 suite covers the UI contract.
 
-## Gate Summary
+## Gate Summary (v1.0.0 — 2026-12-10)
 | Gate | Result |
 |------|--------|
-| fmt | ✅ |
-| clippy (-D warnings) | ✅ |
-| cargo test (99) | ✅ |
-| tsc | ✅ |
-| npm build | ✅ |
-| vitest (38) | ✅ |
-| playwright chromium (35/35) | ✅ |
-| verify_portable_build (94.05 MB) | ✅ |
+| `cargo fmt --all --check` | ✅ Pass |
+| `cargo clippy --workspace --all-targets --features integration-tests -- -D warnings` | ✅ Clean |
+| `cargo test --workspace --features integration-tests` | ✅ 113 passed, 0 failed |
+| `npm run lint` (`eslint --max-warnings 0`) | ✅ Pass (0 errors/warnings) |
+| `npm run build` (`tsc && vite build`) | ✅ Pass |
+| `npx vitest run` | ✅ 10 files, 38 passed |
+| `npx playwright test --reporter=list` | ✅ 35 passed |
+| `scripts/verify_portable_build.ps1` (earlier 2026-12-03 run) | ✅ 94.05 MB |
 
-**RELEASE READY: 8/8 gates green.**
+> **v1.0.0 Update (2026-12-10):** Database schema updated to `SCHEMA_VERSION = 7` (hierarchical `clusters` with `parent_cluster_id`, `depth`, and `virtual_folder_id`; `files_fts` file-level FTS5 + trigger repair; `file_index_state` checkpointing), plus Windows Explorer integration, live PC filesystem search (`search_filesystem`), native folder picker + manual path/labels, and the Sample Playground E2E check.
+
+**RELEASE READY: All quality gates green.**

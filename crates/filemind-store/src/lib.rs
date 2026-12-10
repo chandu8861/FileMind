@@ -305,6 +305,20 @@ mod store {
             self.write_blocking(move |conn| RootsRepo::add(conn, &abs_path, label.as_deref()))
         }
 
+        /// Update a watched root's path and label
+        pub async fn update_root(
+            &self,
+            id: i64,
+            abs_path: &str,
+            label: Option<&str>,
+        ) -> Result<filemind_core::models::Root> {
+            let abs_path = abs_path.to_string();
+            let label = label.map(|s| s.to_string());
+            self.write_blocking(move |conn| {
+                RootsRepo::update(conn, id, &abs_path, label.as_deref())
+            })
+        }
+
         /// Remove a watched root
         pub async fn remove_root(&self, id: i64) -> Result<()> {
             self.write_blocking(move |conn| RootsRepo::remove(conn, id))
@@ -352,6 +366,15 @@ mod store {
         /// Get a file by ID
         pub async fn get_file(&self, file_id: i64) -> Result<Option<filemind_core::models::File>> {
             self.write_blocking(move |conn| FilesRepo::get_by_id(conn, file_id))
+        }
+
+        /// Get a file by absolute path
+        pub async fn get_file_by_path(
+            &self,
+            abs_path: &str,
+        ) -> Result<Option<filemind_core::models::File>> {
+            let abs_path = abs_path.to_string();
+            self.write_blocking(move |conn| FilesRepo::get_by_abs_path(conn, &abs_path))
         }
 
         /// Update file embedding
@@ -423,6 +446,108 @@ mod store {
             ClustersRepo::get_all(conn.conn())
         }
 
+        /// Get all files that have a stored document embedding vector
+        pub async fn get_indexed_file_vectors(
+            &self,
+        ) -> Result<Vec<(filemind_core::models::File, Vec<f32>)>> {
+            self.write_blocking(|conn| {
+                let files = FilesRepo::get_all(conn)?;
+                let mut out = Vec::new();
+                for f in files {
+                    if let Some(ref bytes) = f.doc_vector {
+                        if let Ok(vec) = bincode::deserialize::<Vec<f32>>(bytes) {
+                            if !vec.is_empty() {
+                                out.push((f, vec));
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            })
+        }
+
+        /// Get files belonging to a specific cluster (or its children if parent Smart Folder)
+        pub async fn get_cluster_files(
+            &self,
+            cluster_id: i64,
+        ) -> Result<Vec<filemind_core::models::File>> {
+            self.write_blocking(move |conn| FilesRepo::get_by_cluster(conn, cluster_id))
+        }
+
+        /// Get the next available cluster ID
+        pub async fn next_cluster_id(&self) -> Result<i64> {
+            let conn = self.read_conn().await?;
+            let max_id: i64 = conn
+                .conn()
+                .query_row("SELECT COALESCE(MAX(id), 0) FROM clusters", [], |r| {
+                    r.get(0)
+                })
+                .map_err(FileMindError::Database)?;
+            Ok(max_id + 1)
+        }
+
+        /// Replace clusters for a specific parent Smart Folder label (keeping other folders' Smart Folders)
+        pub async fn replace_folder_clusters(
+            &self,
+            parent_label: &str,
+            clusters: Vec<filemind_core::models::Cluster>,
+            assignments: Vec<(i64, Option<i64>)>,
+        ) -> Result<()> {
+            let parent_label = parent_label.to_string();
+            self.write_blocking(move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                // Find existing parent cluster with this label (if regenerating for same folder)
+                let existing_parent: std::result::Result<i64, _> = tx.query_row(
+                    "SELECT id FROM clusters WHERE parent_cluster_id IS NULL AND label = ? LIMIT 1",
+                    [&parent_label],
+                    |r| r.get(0),
+                );
+                if let Ok(old_parent_id) = existing_parent {
+                    tx.execute(
+                        "UPDATE files SET cluster_id = NULL WHERE cluster_id = ?1 OR cluster_id IN (SELECT id FROM clusters WHERE parent_cluster_id = ?1)",
+                        [old_parent_id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM clusters WHERE parent_cluster_id = ?1 OR id = ?1",
+                        [old_parent_id],
+                    )?;
+                }
+                for c in &clusters {
+                    ClustersRepo::upsert(&tx, c)?;
+                }
+                for (file_id, cid) in assignments {
+                    if let Some(cluster_id) = cid {
+                        FilesRepo::update_cluster(&tx, file_id, cluster_id)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            })
+        }
+
+        /// Replace clusters and update file cluster assignments in one transaction
+        pub async fn replace_clusters(
+            &self,
+            clusters: Vec<filemind_core::models::Cluster>,
+            assignments: Vec<(i64, Option<i64>)>,
+        ) -> Result<()> {
+            self.write_blocking(move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute("UPDATE files SET cluster_id = NULL", [])?;
+                tx.execute("DELETE FROM clusters", [])?;
+                for c in &clusters {
+                    ClustersRepo::upsert(&tx, c)?;
+                }
+                for (file_id, cid) in assignments {
+                    if let Some(cluster_id) = cid {
+                        FilesRepo::update_cluster(&tx, file_id, cluster_id)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            })
+        }
+
         /// Count clusters
         pub async fn count_clusters(&self) -> Result<usize> {
             let conn = self.read_conn().await?;
@@ -431,6 +556,74 @@ mod store {
                 .query_row("SELECT COUNT(*) FROM clusters", [], |r| r.get(0))
                 .map_err(FileMindError::Database)?;
             Ok(count as usize)
+        }
+
+        /// Ensure a master "Smart Folders" virtual folder root exists and return its ID
+        pub async fn ensure_master_smart_folders_root(&self) -> Result<i64> {
+            self.write_blocking(|conn| {
+                let existing: std::result::Result<i64, _> = conn.query_row(
+                    "SELECT id FROM virtual_folders WHERE name = 'Smart Folders' AND is_shortcut = 0 LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                );
+                if let Ok(id) = existing {
+                    return Ok(id);
+                }
+                let vf = VirtualFoldersRepo::create(
+                    conn,
+                    &VirtualFolderCreateParams {
+                        name: "Smart Folders".to_string(),
+                        description: Some("Auto-generated semantic Smart Folders root".to_string()),
+                        query_json: "{}".to_string(),
+                        is_shortcut: false,
+                        target_path: None,
+                        icon: Some("brain".to_string()),
+                        color: None,
+                        sort_order: 0,
+                        owner_root_id: None,
+                    },
+                )?;
+                Ok(vf)
+            })
+        }
+
+        /// Clear all Smart Folders (clusters, file cluster assignments, and master root)
+        pub async fn clear_smart_folders_data(&self) -> Result<()> {
+            self.write_blocking(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute("UPDATE files SET cluster_id = NULL", [])?;
+                tx.execute("DELETE FROM clusters", [])?;
+                tx.execute(
+                    "DELETE FROM virtual_folders WHERE name = 'Smart Folders' AND is_shortcut = 0",
+                    [],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+        }
+
+        /// Delete specific clusters by ID (clearing file & child-cluster references)
+        pub async fn delete_clusters(&self, ids: Vec<i64>) -> Result<usize> {
+            if ids.is_empty() {
+                return Ok(0);
+            }
+            self.write_blocking(move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                let mut deleted = 0usize;
+                for id in ids {
+                    tx.execute(
+                        "UPDATE files SET cluster_id = NULL WHERE cluster_id = ?",
+                        [id],
+                    )?;
+                    tx.execute(
+                        "UPDATE clusters SET parent_cluster_id = NULL WHERE parent_cluster_id = ?",
+                        [id],
+                    )?;
+                    deleted += tx.execute("DELETE FROM clusters WHERE id = ?", [id])?;
+                }
+                tx.commit()?;
+                Ok(deleted)
+            })
         }
 
         /// Count duplicate groups

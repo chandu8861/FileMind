@@ -24,21 +24,44 @@ import type {
 } from '../types/tauri';
 
 // Watched Folders Store
+export interface ScanProgressPayload {
+  root_id: number;
+  files_scanned: number;
+  files_total?: number | null;
+  bytes_scanned: number;
+  percent: number;
+  phase?: string;
+  current_path?: string | null;
+  errors: number;
+}
+
+export type ScanStatus = 'idle' | 'scanning' | 'paused';
+
 interface WatchedFoldersState {
   folders: WatchedFolder[];
   loading: boolean;
+  scanning: boolean;
+  scanStatus: ScanStatus;
+  scanProgress: ScanProgressPayload | null;
   error: string | null;
   fetch: () => Promise<void>;
   add: (path: string, label?: string) => Promise<void>;
+  update: (id: number, path: string, label?: string) => Promise<void>;
   remove: (id: number) => Promise<void>;
   startScan: () => Promise<void>;
   pauseScan: () => Promise<void>;
   resumeScan: () => Promise<void>;
+  setScanProgress: (progress: ScanProgressPayload) => void;
+  setScanPaused: (paused: boolean) => void;
+  setScanCompleted: (allDone: boolean) => void;
 }
 
-export const useWatchedFoldersStore = create<WatchedFoldersState>((set, _get) => ({
+export const useWatchedFoldersStore = create<WatchedFoldersState>((set, get) => ({
   folders: [],
   loading: false,
+  scanning: false,
+  scanStatus: 'idle',
+  scanProgress: null,
   error: null,
   
   fetch: async () => {
@@ -63,13 +86,37 @@ export const useWatchedFoldersStore = create<WatchedFoldersState>((set, _get) =>
       throw e;
     }
   },
+
+  update: async (id: number, path: string, label?: string) => {
+    set({ loading: true, error: null });
+    try {
+      const { updateWatchedFolder } = await import('../hooks/useTauriApi');
+      const updated = await updateWatchedFolder(id, path, label);
+      set(state => ({
+        folders: state.folders.map(f => (f.id === id ? updated : f)),
+        loading: false,
+      }));
+    } catch (e) {
+      set({ error: String(e), loading: false });
+      throw e;
+    }
+  },
   
   remove: async (id: number) => {
     set({ loading: true, error: null });
     try {
       const { removeWatchedFolder } = await import('../hooks/useTauriApi');
       await removeWatchedFolder(id);
-      set(state => ({ folders: state.folders.filter(f => f.id !== id), loading: false }));
+      set(state => {
+        const nextFolders = state.folders.filter(f => f.id !== id);
+        return {
+          folders: nextFolders,
+          loading: false,
+          ...(nextFolders.length === 0
+            ? { scanStatus: 'idle' as ScanStatus, scanning: false, scanProgress: null }
+            : {}),
+        };
+      });
     } catch (e) {
       set({ error: String(e), loading: false });
       throw e;
@@ -77,13 +124,23 @@ export const useWatchedFoldersStore = create<WatchedFoldersState>((set, _get) =>
   },
   
   startScan: async () => {
-    set({ loading: true, error: null });
+    if (get().folders.length === 0) {
+      set({ error: 'No watched folders to scan. Add a folder first.' });
+      return;
+    }
+    set({
+      loading: true,
+      scanning: true,
+      scanStatus: 'scanning',
+      scanProgress: { root_id: 0, files_scanned: 0, files_total: null, bytes_scanned: 0, percent: 0, phase: 'starting', errors: 0 },
+      error: null,
+    });
     try {
       const { startScan } = await import('../hooks/useTauriApi');
       await startScan();
       set({ loading: false });
     } catch (e) {
-      set({ error: String(e), loading: false });
+      set({ error: String(e), loading: false, scanning: false, scanStatus: 'idle', scanProgress: null });
       throw e;
     }
   },
@@ -93,7 +150,7 @@ export const useWatchedFoldersStore = create<WatchedFoldersState>((set, _get) =>
     try {
       const { pauseScan } = await import('../hooks/useTauriApi');
       await pauseScan();
-      set({ loading: false });
+      set({ loading: false, scanning: false, scanStatus: 'paused' });
     } catch (e) {
       set({ error: String(e), loading: false });
       throw e;
@@ -101,14 +158,38 @@ export const useWatchedFoldersStore = create<WatchedFoldersState>((set, _get) =>
   },
   
   resumeScan: async () => {
-    set({ loading: true, error: null });
+    if (get().folders.length === 0 || get().scanStatus !== 'paused') {
+      return;
+    }
+    set({ loading: true, scanning: true, scanStatus: 'scanning', error: null });
     try {
       const { resumeScan } = await import('../hooks/useTauriApi');
       await resumeScan();
       set({ loading: false });
     } catch (e) {
-      set({ error: String(e), loading: false });
+      set({ error: String(e), loading: false, scanning: false, scanStatus: 'paused' });
       throw e;
+    }
+  },
+
+  setScanProgress: (progress) => {
+    set(state => ({
+      scanning: state.scanStatus !== 'paused',
+      scanStatus: state.scanStatus === 'paused' ? 'paused' : 'scanning',
+      scanProgress: progress,
+    }));
+  },
+
+  setScanPaused: (paused) => {
+    set({
+      scanning: !paused,
+      scanStatus: paused ? 'paused' : 'scanning',
+    });
+  },
+
+  setScanCompleted: (allDone) => {
+    if (allDone) {
+      set({ scanning: false, scanStatus: 'idle', scanProgress: null });
     }
   },
 }));
@@ -117,11 +198,13 @@ export const useWatchedFoldersStore = create<WatchedFoldersState>((set, _get) =>
 interface SearchState {
   query: string;
   mode: 'hybrid' | 'semantic' | 'keyword';
+  scope: 'watched' | 'pc';
   results: SearchResult[];
   loading: boolean;
   error: string | null;
   setQuery: (query: string) => void;
   setMode: (mode: 'hybrid' | 'semantic' | 'keyword') => void;
+  setScope: (scope: 'watched' | 'pc') => void;
   search: () => Promise<void>;
   clear: () => void;
 }
@@ -129,6 +212,7 @@ interface SearchState {
 export const useSearchStore = create<SearchState>((set, get) => ({
   query: '',
   mode: 'hybrid',
+  scope: 'pc',
   results: [],
   loading: false,
   error: null,
@@ -136,15 +220,17 @@ export const useSearchStore = create<SearchState>((set, get) => ({
   setQuery: (query: string) => set({ query }),
   
   setMode: (mode: 'hybrid' | 'semantic' | 'keyword') => set({ mode }),
+
+  setScope: (scope: 'watched' | 'pc') => set({ scope }),
   
   search: async () => {
-    const { query, mode } = get();
+    const { query, mode, scope } = get();
     if (!query.trim()) return;
     
     set({ loading: true, error: null });
     try {
       const { searchFiles } = await import('../hooks/useTauriApi');
-      const results = await searchFiles({ query, mode });
+      const results = await searchFiles({ query, mode, scope });
       set({ results, loading: false });
     } catch (e) {
       set({ error: String(e), loading: false, results: [] });
@@ -154,21 +240,36 @@ export const useSearchStore = create<SearchState>((set, get) => ({
   clear: () => set({ results: [], query: '', error: null }),
 }));
 
+export interface ReindexProgressPayload {
+  processed: number;
+  total: number;
+  percent: number;
+  phase: 'indexing' | 'clustering' | 'completed';
+  current_file?: string | null;
+  elapsed_ms: number;
+  eta_ms?: number | null;
+}
+
 // ML Pipeline Store
 interface MlPipelineState {
   status: MlPipelineStatus | null;
   loading: boolean;
   error: string | null;
+  reindexProgress: ReindexProgressPayload | null;
+  lastReindexResult: MlReindexResult | null;
   fetchStatus: () => Promise<void>;
   initPipeline: () => Promise<void>;
   embedText: (text: string) => Promise<number[]>;
   reindex: () => Promise<MlReindexResult>;
+  setReindexProgress: (progress: ReindexProgressPayload | null) => void;
 }
 
 export const useMlPipelineStore = create<MlPipelineState>((set, _get) => ({
   status: null,
   loading: false,
   error: null,
+  reindexProgress: null,
+  lastReindexResult: null,
   
   fetchStatus: async () => {
     set({ loading: true, error: null });
@@ -204,16 +305,32 @@ export const useMlPipelineStore = create<MlPipelineState>((set, _get) => ({
   },
   
   reindex: async () => {
-    set({ loading: true, error: null });
+    set({
+      loading: true,
+      error: null,
+      reindexProgress: {
+        processed: 0,
+        total: 0,
+        percent: 0,
+        phase: 'indexing',
+        current_file: 'Preparing files...',
+        elapsed_ms: 0,
+        eta_ms: null,
+      },
+    });
     try {
       const { reindexWithMl } = await import('../hooks/useTauriApi');
       const result = await reindexWithMl();
-      set({ loading: false });
+      set({ loading: false, reindexProgress: null, lastReindexResult: result });
       return result;
     } catch (e) {
-      set({ error: String(e), loading: false });
+      set({ error: String(e), loading: false, reindexProgress: null });
       throw e;
     }
+  },
+
+  setReindexProgress: (progress) => {
+    set({ reindexProgress: progress });
   },
 }));
 
@@ -272,7 +389,8 @@ export const useDuplicatesStore = create<DuplicatesState>((set, _get) => ({
     set({ loading: true, error: null });
     try {
       const { getDuplicates } = await import('../hooks/useTauriApi');
-      const groups = await getDuplicates(stage);
+      const validStage = typeof stage === 'number' ? stage : undefined;
+      const groups = await getDuplicates(validStage);
       set({ groups, loading: false });
     } catch (e) {
       set({ error: String(e), loading: false });
@@ -311,6 +429,9 @@ interface ClustersState {
   loading: boolean;
   error: string | null;
   fetch: () => Promise<void>;
+  clearAll: () => Promise<void>;
+  deleteMany: (ids: number[]) => Promise<void>;
+  createWithParams: (folderIds?: number[], minClusterSize?: number, maxClusters?: number) => Promise<void>;
 }
 
 export const useClustersStore = create<ClustersState>((set, _get) => ({
@@ -326,6 +447,42 @@ export const useClustersStore = create<ClustersState>((set, _get) => ({
       set({ clusters, loading: false });
     } catch (e) {
       set({ error: String(e), loading: false });
+    }
+  },
+
+  clearAll: async () => {
+    set({ loading: true, error: null });
+    try {
+      const { clearSmartFoldersData } = await import('../hooks/useTauriApi');
+      await clearSmartFoldersData();
+      set({ clusters: [], loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false });
+    }
+  },
+
+  deleteMany: async (ids: number[]) => {
+    if (ids.length === 0) return;
+    set({ loading: true, error: null });
+    try {
+      const { deleteClusters, getClusters } = await import('../hooks/useTauriApi');
+      await deleteClusters(ids);
+      const clusters = await getClusters();
+      set({ clusters, loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false });
+    }
+  },
+
+  createWithParams: async (folderIds?: number[], minClusterSize?: number, maxClusters?: number) => {
+    set({ loading: true, error: null });
+    try {
+      const { createSmartFoldersWithParams } = await import('../hooks/useTauriApi');
+      const clusters = await createSmartFoldersWithParams(folderIds, minClusterSize, maxClusters);
+      set({ clusters, loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false });
+      throw e;
     }
   },
 }));

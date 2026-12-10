@@ -39,9 +39,9 @@
 | Logs | `./data/filemind.log` | ✅ Relative to binary |
 
 ### Model Verification
-- Default model (`all-MiniLM-L6-v2` INT8 ONNX) downloaded via `scripts/fetch_default_model.sh`
-- **SHA-256 verified** on every load (embedded in `filemind-ml/src/models/mod.rs`)
-- Pro models (optional) — User-initiated download, SHA-256 verified
+- **Lite model** (`minishlab/potion-base-4M` safetensors, 14.42 MB) & **Standard model** (`Xenova/bge-small-en-v1.5` INT8 ONNX, 32.20 MB) downloaded via `scripts/fetch_models.ps1` (or `scripts/fetch_models.sh`), plus `onnxruntime.dll` via `scripts/fetch_onnxruntime.ps1`
+- **SHA-256 verified** on every load (`crates/filemind-ml/src/models/mod.rs` & `data/models/manifest.json`)
+- **Pro model** (`nomic-embed-text-v1.5`, optional) — User-initiated download, SHA-256 verified
 
 ---
 
@@ -177,9 +177,13 @@ fn sanitize_fts5(query: &str) -> String {
 ### Opt-In Network Features (Explicit User Action Required)
 | Feature | Trigger | Network Call |
 |---------|---------|--------------|
-| Default model download | `scripts/fetch_default_model.sh` | Hugging Face Hub (HTTPS) |
+| Model & runtime download | `scripts/fetch_models.ps1` / `scripts/fetch_onnxruntime.ps1` (or `.sh`) | Hugging Face Hub / GitHub Releases (HTTPS) |
 | Pro model download | Settings → Model Profile → Pro | Hugging Face Hub (HTTPS) |
 | Abstractive summarization | User clicks "Deep Summarize" | Local Ollama endpoint (user-configured) |
+
+### Windows Explorer & Cloud Placeholder Safety
+- **HKCU-only integration**: Context-menu verbs (`Directory`, `Directory\Background`, `*`) are written exclusively under `HKEY_CURRENT_USER\Software\Classes` — no Administrator/UAC elevation or `HKLM` modification required, and cleanly removable from **Settings**.
+- **Cloud placeholder protection**: Scanner skips OneDrive/cloud-only placeholder files (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` / `FILE_ATTRIBUTE_OFFLINE`) so indexing never triggers unintended cloud downloads.
 
 ---
 

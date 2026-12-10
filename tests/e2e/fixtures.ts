@@ -49,6 +49,14 @@ function installTauriMock() {
         // Return a copy so the store never shares the live mock array (sharing it
         // would let a later add push mutate the store's state behind its back).
         return state.folders.map((f) => ({ ...f }));
+      case 'list_user_folders':
+        // Mock user folders for testing
+        return [
+          { name: 'Desktop', path: 'C:\\Users\\Test\\Desktop', is_drive: false, parent_path: 'C:\\Users\\Test' },
+          { name: 'Documents', path: 'C:\\Users\\Test\\Documents', is_drive: false, parent_path: 'C:\\Users\\Test' },
+          { name: 'Downloads', path: 'C:\\Users\\Test\\Downloads', is_drive: false, parent_path: 'C:\\Users\\Test' },
+          { name: 'C Drive', path: 'C:\\', is_drive: true, parent_path: undefined },
+        ];
       case 'add_watched_folder': {
         const folder = {
           id: state.nextFolderId++,
@@ -61,6 +69,20 @@ function installTauriMock() {
         state.folders.push(folder);
         return { ...folder };
       }
+      case 'update_watched_folder': {
+        const idx = state.folders.findIndex((f) => f.id === args.id);
+        if (idx >= 0) {
+          state.folders[idx] = {
+            ...state.folders[idx],
+            path: String(args.path ?? state.folders[idx].path),
+            label: args.label ? String(args.label) : undefined,
+          };
+          return { ...state.folders[idx] };
+        }
+        return null;
+      }
+      case 'pick_folder_dialog':
+        return 'C:\\Users\\Test\\Documents';
       case 'remove_watched_folder':
         state.folders = state.folders.filter((f) => f.id !== args.id);
         return null;
@@ -79,6 +101,31 @@ function installTauriMock() {
       case 'get_storage_stats':
         return emptyStorageStats;
       case 'get_clusters':
+        return [];
+      case 'get_cluster_files':
+        return [];
+      case 'create_sample_playground':
+        return {
+          folder_id: 99,
+          folder_path: 'C:\\Temp\\FileMind_Sample_Playground',
+          files_created: 7,
+          files_indexed: 7,
+          clusters_created: 3,
+        };
+      case 'run_playground_e2e_check':
+        return {
+          folder_path: String(args.folderPath ?? ''),
+          all_passed: true,
+          checks: [],
+          total_duration_ms: 10,
+        };
+      case 'cleanup_sample_playground':
+        return undefined;
+      case 'clear_smart_folders_data':
+        return undefined;
+      case 'delete_clusters':
+        return Array.isArray(args.ids) ? args.ids.length : 0;
+      case 'create_smart_folders_with_params':
         return [];
       case 'get_action_history':
         return [];

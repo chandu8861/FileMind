@@ -1,204 +1,143 @@
 # FileMind User Guide
 
-> End-user handbook for search, deduplication, rollback, and portable mode.
+> Complete end-user & developer handbook: installation, filesystem integration, search, smart folders, deduplication, rollback, testing, and portable mode.
 
 ---
 
-## 🎯 Getting Started
+## 1. Installation & Setup
 
-### First Launch
-1. Download and run `FileMind.exe` (Windows), `FileMind.app` (macOS), or `FileMind` (Linux)
-2. The app opens to **Watched Folders** view
-3. Click **"Add Folder"** to select a directory to index
-4. Click **"Scan"** to start indexing — disk analytics appear instantly, ML indexing runs in background
+### Option A: Run from Source (Windows / macOS / Linux)
+1. **Install Prerequisites**:
+   - **Rust** 1.90+ (`rustup install stable`)
+   - **Node.js** 20+
+   - **Windows**: Visual Studio 2022 (C++ Desktop workload) + WebView2 Runtime (pre-installed on Windows 10/11)
+   - **Linux**: `libwebkit2gtk-4.1-dev`, `libssl-dev`, `pkg-config`
+2. **Clone & Install Dependencies**:
+   ```powershell
+   git clone https://github.com/filemind/filemind
+   cd filemind
+   npm install
+   ```
+3. **Download Offline ML Models & ONNX Runtime**:
+   ```powershell
+   # Windows PowerShell
+   .\scripts\fetch_models.ps1
+   .\scripts\fetch_onnxruntime.ps1
+   ```
+   *(On Linux/macOS, run `./scripts/fetch_models.sh` and `./scripts/fetch_onnxruntime.sh`.)*
+4. **Launch FileMind**:
+   ```powershell
+   npx tauri dev       # Development mode (hot reload)
+   npx tauri build     # Release installer / executable
+   ```
 
-### Portable Mode (USB Drive)
-1. Copy the entire `FileMind` folder to your USB drive
-2. Create an empty file named `portable.flag` next to the executable
-3. Run FileMind — all data (`filemind.db`, `models/`, `config.toml`) stays in `./data/`
-4. Move the USB between computers — paths resolve automatically via volume IDs
-
----
-
-## 🔍 Search
-
-### Search Modes
-| Mode | Description | Best For |
-|------|-------------|----------|
-| **Hybrid** (default) | BM25 + Vector (RRF) | General search, best relevance |
-| **Semantic** | Vector only (cosine similarity) | Conceptual queries, "documents about ML" |
-| **Keyword** | BM25 only (exact terms) | Filenames, code symbols, IDs |
-
-### Facet Filters
-Click the filter chips below the search bar:
-- **Type** — `pdf`, `docx`, `rs`, `py`, `jpg`, etc.
-- **Size** — `tiny (<100KB)`, `small`, `medium`, `large (>10MB)`
-- **Date** — `today`, `this week`, `this month`, `older`
-- **Tag** — AI-generated or user tags
-- **Folder** — Restrict to specific watched folder
-
-### Keyboard Shortcuts
-- `Ctrl/Cmd + K` — Focus search bar
-- `Esc` — Clear search / close modals
-- `Enter` — Execute search
-- `↑/↓` — Navigate results
+### Option B: Portable Mode (USB Drive)
+1. Build or copy the portable bundle (`.\scripts\package_portable.ps1`).
+2. Place an empty file named `portable.flag` next to `filemind.exe`, or launch with `--portable`.
+3. All data (`filemind.db`, `models/`, `config.toml`) stays inside `./data/` next to the executable.
 
 ---
 
-## 📊 Storage Analyzer
+## 2. Managing Watched Folders & Scanning
 
-### Views
-- **Treemap** — Interactive squarified treemap (click to drill down)
-- **Largest Files** — Top 50 files by size
-- **Largest Folders** — Top 50 folders by recursive size
-- **Extension Breakdown** — File type distribution with counts
-- **Reclaimable Space** — Bytes recoverable via deduplication
+Open **Watched Folders** (the default home screen):
 
-### Actions
-- Click any folder/file in treemap → opens in system file manager
-- "Refresh" button → re-scans watched folders
-- Reclaimable banner links directly to **Duplicate Center**
+### Adding Folders (3 Ways)
+1. **Native Windows Folder Picker**: Under **Add Folder**, click **Browse Folder** to open the standard Windows folder selection dialog (navigate `C:`, `D:`, expand folders, select a directory), add an optional custom **Label** (e.g. `AI Research`), and click **Add Folder**.
+2. **Manual Path Entry**: Type or paste any directory path into **Folder Path**, optionally set a **Label** (defaults to the folder name if left blank), and click **Add Folder**.
+3. **Quick Access / Drives**: Expand **Quick Access** or **Drives** and click **Watch & Index** on any OS user folder or drive.
 
----
+- **Validation**: FileMind verifies that the path exists, is a directory, and is not already watched.
+- **Edit**: Click the **Pencil** icon on any watched folder row to edit its path or custom label at any time.
+- **Remove**: Click the **Trash** icon to remove a watched folder; FileMind cancels any active scan for it, cleans up its DB entries, and automatically refreshes Search, Storage, Duplicates, Smart Folders, and Auto Triage.
 
-## 🔄 Duplicate Center
-
-### Four Stages (Tabs)
-1. **Exact** — Byte-for-byte identical (BLAKE3 hash)
-2. **Near** — Edited versions (SimHash Hamming ≤ 3, MinHash Jaccard ≥ 0.75)
-3. **Cross-Format** — Same content, different format (cosine ≥ 0.94, keyword overlap ≥ 0.35)
-4. **All** — Combined view
-
-### Group Details
-- **Stage badge** — Exact / Near / Cross-Format
-- **File count** — Number of duplicates in group
-- **Reclaimable** — Bytes freed if non-keepers removed
-- **✓ Keeper** — Suggested keeper (organized folder, newest mtime, non-Downloads)
-- **Similarity %** — For near/cross-format groups
-
-### Safe Removal
-1. Select files to remove (non-keepers pre-selected)
-2. Click **"Move to Trash"** — uses OS Trash, not hard delete
-3. Review in **Action History** → one-click **Rollback** if needed
-
-> **Hardlink Safety**: Files sharing the same inode (hardlinks) are NEVER marked as duplicates.
+### Scan Controls (`0%–100%`)
+- **Scan All**: Starts parallel scanning across enabled watched folders with a live progress bar (`discovering` → `processing` → `saving` → `0%–100%`).
+- **Pause / Resume**: Pauses active scanning cleanly and resumes from where it paused.
+- **Smart File-Type Filtering**: Executables/installers (`.exe`, `.msi`, etc.), ML weights (`.onnx`, `.safetensors`, `.gguf`), archives, and large opaque binaries (>25 MB) are indexed as `metadata_only` so search and storage analytics see them without wasting ONNX embedding time.
 
 ---
 
-## 🧠 Smart Folders (Clusters)
+## 3. Search & Browse Files (Entire File System)
 
-### Auto-Discovered Clusters
-- Generated by ML pipeline (PCA → HDBSCAN → c-TF-IDF labels)
-- Each cluster = topic group (e.g., "Finance & Tax", "Rust Projects")
-- **Keywords** — Top distinguishing terms
-- **File count** — Number of documents
+### Global Search (`Ctrl + K`)
+| Mode | What It Searches | Best For |
+|------|------------------|----------|
+| **Hybrid** (default) | Semantic + FTS5 on Watched Folders + live PC filename search | General search & best relevance |
+| **Semantic** | 384-d vector similarity on indexed Watched Folders | Conceptual queries (e.g. `"machine learning research"`) |
+| **Keyword** | Exact FTS5 term matching + live PC filename search | Exact filenames, extensions, IDs |
 
-### Actions
-- **Explore** — Opens search filtered to cluster
-- **Rename** — Click label to customize (persists as `is_user_renamed`)
-- **Merge/Split** — Not yet implemented (planned)
+- **Scope Toggle**:
+  - **This PC + Watched** (default): Merges indexed Watched Folder results with a bounded live walk across your user filesystem (skipping OS/dev noise like `Windows`, `node_modules`, `.git`, `target`).
+  - **Watched Only**: Searches only your indexed Watched Folders.
+- **Inline Filters**: Combine queries with `ext:pdf`, `ext:rs`, `size:>1MB`, `folder:Documents`, etc.
 
-### Virtual Smart Folders (Saved Queries)
-- Create via **Search → "Save as Smart Folder"**
-- Non-destructive — files stay in original locations
-- Appear in **Smart Folders** navigation
-
----
-
-## 📥 Smart Import
-
-### Dropzone
-Drag messy files/folders onto the **Smart Import** view:
-1. **Instant duplicate check** — Exact + near + cross-format
-2. **Top-3 folder recommendations** — With confidence % and explanations
-   - *"Similar to 4 PDFs in `/Documents/Finance` (89%)"*
-3. **Dry-Run preview** — Before/after tree, reclaimed space
-4. **Choose mode** —
-   - **Shortcuts** — Create `.lnk`/symlinks (zero physical moves)
-   - **Move Files** — Physical relocation with rollback
+### Browse Files
+- Navigate any drive (`C:\`, `D:\`) or dynamic OS Quick Access folder (`Desktop`, `Documents`, `Downloads`, etc.).
+- Toggle **Subfolders** next to the filter box to search recursively inside the currently open directory even if it is not a Watched Folder.
+- Click **Watch & Index** in the toolbar to add and scan the current folder in one click.
+- Click any file to inspect metadata, **Open** it in Windows, or **Reveal in Explorer**.
 
 ---
 
-## ↩️ Action History & Rollback
+## 4. Windows Explorer Integration
 
-### History View
-Chronological list of all batch transactions:
-- **Timestamp** — When executed
-- **Summary** — Human-readable description
-- **Operations** — Count of moves/renames/deletes
-- **Status** — `completed` / `rolled_back` / `failed`
-
-### One-Click Rollback
-1. Find transaction in history
-2. Click **"Rollback"** (↩️ icon)
-3. Files restored to original paths, verified by BLAKE3 hash
-4. Rolled-back entry marked in history
-
-> **Rollback is atomic** — Each step reversed in descending order, hash-verified.
+Enable **Windows Explorer Integration** in **Settings**:
+- Adds **FileMind** context-menu actions (`Search with FileMind`, `Triage with FileMind`, `Inspect in FileMind`) under `HKCU` (no admin rights required).
+- **Global Hotkey**: Press `Ctrl + Shift + Space` anywhere in Windows to open FileMind Quick Search.
+- **System Tray**: Minimize/Show/Quick Search/Quit from the Windows system tray icon.
 
 ---
 
-## ⚙️ Settings
+## 5. Smart Folders (Hierarchical Clustering)
 
-### ML Pipeline
-| Setting | Options | Description |
-|---------|---------|-------------|
-| **Model Profile** | Lite / Standard / Pro | Trade-off: speed vs quality |
-| **Enable OCR** | On / Off | Requires `tesseract` on PATH |
-| **Local LLM Endpoint** | URL (e.g., `http://localhost:11434`) | For abstractive summarization (opt-in) |
+1. Ensure at least one Watched Folder is scanned (`file_count > 0`) and ML is initialized (auto-initializes on startup; status shown as `ML Ready` in the header).
+2. Open **Smart Folders** and click **Generate Smart Folders**.
+3. Select the indexed Watched Folder you want to organize (e.g. `Documents`).
+4. FileMind embeds documents (if not already embedded) and creates a hierarchical tree:
+   ```text
+   Documents (Smart Folder)
+    ├── Research & Machine Learning
+    ├── Invoices & Statements
+    └── Project Reports
+   ```
+5. Click **Explore** on any parent or child Smart Folder to open the **Cluster Contents** panel showing the exact assigned files (`files.length === file_count`), with one-click **Open** and **Reveal in Explorer**.
+6. Use **Custom Params** to filter by specific watched folders or adjust `Min Cluster Size` / `Max Clusters`, **Delete** individual or selected clusters, or **Reset Smart Folders** to clear all clusters.
 
-### Excluded Folders
-One glob pattern per line:
-```
-node_modules
-.git
-target
-__pycache__
-.venv
-dist
-build
-$RECYCLE.BIN
-System Volume Information
+---
+
+## 6. Storage Analyzer, Duplicate Center, Auto Triage & Smart Import
+
+- **Storage Analyzer**: Interactive treemap, largest files/folders, extension breakdown, and reclaimable space.
+- **Duplicate Center**: 4-stage deduplication (**Exact BLAKE3**, **Near SimHash/MinHash**, **Cross-Format Semantic**, **All**). Hardlinks are never flagged. **Remove** moves selected non-keepers safely to OS Trash.
+- **Auto Triage**: Detects messy folders (e.g. `Downloads`), suggests grouping/archiving actions, and executes via dry-run plans recorded in **Action History** with one-click **Rollback**.
+- **Smart Import**: Drag & drop files to check for duplicates, get folder recommendations, preview dry-run changes, and either create shortcuts or move files with full rollback.
+
+---
+
+## 7. Built-In Sample Playground & Running Tests
+
+### In-App Sample Playground (No Setup Needed)
+Open **Settings → Diagnostics → Sample Playground & Live E2E Check**:
+1. Click **1. Create & Index Sample Playground** — generates a multi-topic sample folder (ML research papers, invoices, exact duplicate, meeting notes, and a `.exe` binary), adds it as a Watched Folder, scans it, generates ML embeddings, and creates Smart Folders.
+2. Click **2. Run Live E2E Self-Check** — runs live assertions across Scan, ML Embeddings, Keyword Search, Semantic Search, Hybrid Search, Duplicate Detection, and Smart Folders, showing ✅/❌ status and timings.
+3. Click **Clean Up Sample** when finished.
+
+### Standalone Sample Dataset Script
+```powershell
+python scripts\generate_sample_data.py --output .\sample_data --count 50
 ```
 
-### Portable Mode Badge
-Shows `🟢 Portable Mode` when `portable.flag` detected or `--portable` flag used.
+### Automated Test Suites
+```powershell
+# Rust formatting, Clippy, and all workspace + integration tests
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --features integration-tests -- -D warnings
+cargo test --workspace --features integration-tests
 
----
-
-## 🔧 Advanced
-
-### Battery/RAM Throttling
-- Background worker polls `sysinfo` every 5s
-- On battery: concurrency reduced by 50%
-- RSS > 450 MB: pauses indexing, flushes buffers
-
-### Symlink/Reparse Point Safety
-- All operations refuse symlinks, junctions, mount points
-- Paths outside registered roots rejected
-- Filename collisions auto-disambiguated (`file (1).txt`)
-
-### Logging
-- Structured JSON logs via `tracing`
-- Level: `RUST_LOG=filemind=info` (default)
-- File: `./data/filemind.log` (portable) or platform log dir
-
----
-
-## ❓ Troubleshooting
-
-| Issue | Solution |
-|-------|----------|
-| "ML Not Initialized" | Click **Initialize ML** in header or Settings |
-| Search returns no results | Wait for background indexing, or click **Re-index** |
-| High RAM usage | Switch to **Lite** model profile, pause indexing |
-| Portable mode not detected | Ensure `portable.flag` is beside executable |
-| OCR not working | Install `tesseract`, enable in Settings, restart |
-| Rollback fails | Check OS Trash not emptied, files not moved externally |
-
----
-
-## 📞 Support
-- **Issues**: [GitHub Issues](https://github.com/filemind/filemind/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/filemind/filemind/discussions)
-- **Security**: See [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md)
+# Frontend lint, typecheck, unit tests, and Playwright E2E
+npm run lint
+npx tsc --noEmit
+npx vitest run
+npx playwright test --reporter=list
+```

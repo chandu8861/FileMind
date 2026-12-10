@@ -206,25 +206,56 @@ fn exact_vector_search(
     query_vector: &[f32],
     limit: usize,
 ) -> FMResult<Vec<(i64, f32)>> {
-    let mut stmt =
-        conn.prepare("SELECT id, vector_f32 FROM chunks WHERE vector_f32 IS NOT NULL")?;
+    let mut results = Vec::new();
 
+    // First try chunk-level embeddings (returning file_id)
+    let mut stmt =
+        conn.prepare("SELECT file_id, vector_f32 FROM chunks WHERE vector_f32 IS NOT NULL")?;
     let rows = stmt.query_map([], |row| {
-        let id: i64 = row.get(0)?;
+        let file_id: i64 = row.get(0)?;
         let vector_blob: Option<Vec<u8>> = row.get(1)?;
-        Ok((id, vector_blob))
+        Ok((file_id, vector_blob))
     })?;
 
-    let mut results = Vec::new();
+    let mut best_by_file: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
     for row in rows {
-        let (id, vector_blob) = row.map_err(map_err)?;
+        let (file_id, vector_blob) = row.map_err(map_err)?;
         if let Some(blob) = vector_blob {
             if let Ok(vec) = bincode::deserialize::<Vec<f32>>(&blob) {
                 let similarity = cosine_similarity(query_vector, &vec);
-                results.push((id, similarity));
+                best_by_file
+                    .entry(file_id)
+                    .and_modify(|s| {
+                        if similarity > *s {
+                            *s = similarity;
+                        }
+                    })
+                    .or_insert(similarity);
             }
         }
     }
+
+    // Fallback to file-level doc_vector if no chunk vectors exist yet
+    if best_by_file.is_empty() {
+        let mut fstmt =
+            conn.prepare("SELECT id, doc_vector FROM files WHERE doc_vector IS NOT NULL")?;
+        let frows = fstmt.query_map([], |row| {
+            let file_id: i64 = row.get(0)?;
+            let vector_blob: Option<Vec<u8>> = row.get(1)?;
+            Ok((file_id, vector_blob))
+        })?;
+        for row in frows {
+            let (file_id, vector_blob) = row.map_err(map_err)?;
+            if let Some(blob) = vector_blob {
+                if let Ok(vec) = bincode::deserialize::<Vec<f32>>(&blob) {
+                    let similarity = cosine_similarity(query_vector, &vec);
+                    best_by_file.insert(file_id, similarity);
+                }
+            }
+        }
+    }
+
+    results.extend(best_by_file);
 
     // Sort by similarity descending
     results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));

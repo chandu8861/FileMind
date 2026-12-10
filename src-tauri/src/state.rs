@@ -1,12 +1,14 @@
 //! Tauri application state management
 
+use crate::explorer_integration::DeepActionPayload;
 use filemind_actions::ActionsService;
 use filemind_core::{Config, PortablePaths};
 use filemind_ml::{embeddings::Embedder, MlPipeline};
 use filemind_store::Store;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
+use std::collections::HashMap;
+use std::sync::{atomic::AtomicBool, Arc};
+use tokio::sync::{broadcast, Mutex, RwLock};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanState {
@@ -37,6 +39,9 @@ pub struct AppState {
     pub actions: Arc<ActionsService>,
     pub scan_state: Arc<RwLock<ScanState>>,
     pub scan_tx: broadcast::Sender<ScanCommand>,
+    pub is_paused: Arc<AtomicBool>,
+    pub active_root_cancels: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
+    pub startup_deep_action: Arc<Mutex<Option<DeepActionPayload>>>,
 }
 
 impl AppState {
@@ -52,6 +57,9 @@ impl AppState {
             actions,
             scan_state: Arc::new(RwLock::new(ScanState::default())),
             scan_tx,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            active_root_cancels: Arc::new(Mutex::new(HashMap::new())),
+            startup_deep_action: Arc::new(Mutex::new(None)),
         }
     }
 

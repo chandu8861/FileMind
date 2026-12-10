@@ -29,7 +29,10 @@ pub type ProgressCallback = Arc<dyn Fn(ScanProgress) + Send + Sync>;
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
     pub files_scanned: usize,
+    pub files_total: Option<usize>,
     pub bytes_scanned: u64,
+    pub percent: f32,
+    pub phase: String,
     pub current_path: Option<String>,
     pub errors: usize,
 }
@@ -98,6 +101,7 @@ pub struct DiskScanner {
     config: ScannerConfig,
     progress: Option<ProgressCallback>,
     should_stop: Arc<AtomicBool>,
+    is_paused: Arc<AtomicBool>,
 }
 
 impl DiskScanner {
@@ -108,12 +112,25 @@ impl DiskScanner {
             config,
             progress: None,
             should_stop: Arc::new(AtomicBool::new(false)),
+            is_paused: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Set progress callback
     pub fn with_progress(mut self, callback: ProgressCallback) -> Self {
         self.progress = Some(callback);
+        self
+    }
+
+    /// Share an external pause flag with the scanner
+    pub fn with_pause_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.is_paused = flag;
+        self
+    }
+
+    /// Share an external cancellation flag with the scanner
+    pub fn with_cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.should_stop = flag;
         self
     }
 
@@ -131,13 +148,61 @@ impl DiskScanner {
             )));
         }
 
-        self.should_stop.store(false, Ordering::Relaxed);
+        if self.should_stop() {
+            return Err(FileMindError::scanner("Scan cancelled"));
+        }
 
         // Build ignore walker
         let walker = self.build_walker(&root_path)?;
 
-        // Parallel scan using thread-local accumulators
-        let accumulator = self.parallel_scan(walker, root_id, &root_path)?;
+        // Emit immediate starting discovery progress so UI updates right away
+        if let Some(cb) = &self.progress {
+            cb(ScanProgress {
+                files_scanned: 0,
+                files_total: None,
+                bytes_scanned: 0,
+                percent: 1.0,
+                phase: "discovering".to_string(),
+                current_path: Some(root_path.to_string_lossy().to_string()),
+                errors: 0,
+            });
+        }
+
+        // Parallel scan on blocking thread pool so tokio runtime stays responsive
+        let config = self.config.clone();
+        let progress = self.progress.clone();
+        let should_stop = self.should_stop.clone();
+        let is_paused = self.is_paused.clone();
+        let root_path_for_scan = root_path.clone();
+        let accumulator = tokio::task::spawn_blocking(move || {
+            Self::parallel_scan(
+                walker,
+                root_id,
+                &root_path_for_scan,
+                &config,
+                progress,
+                should_stop,
+                is_paused,
+            )
+        })
+        .await
+        .map_err(|e| FileMindError::scanner(format!("Scan task failed: {}", e)))??;
+
+        if self.should_stop() {
+            return Err(FileMindError::scanner("Scan cancelled"));
+        }
+
+        if let Some(cb) = &self.progress {
+            cb(ScanProgress {
+                files_scanned: accumulator.file_count,
+                files_total: Some(accumulator.file_count),
+                bytes_scanned: accumulator.total_size,
+                percent: 95.0,
+                phase: "saving".to_string(),
+                current_path: None,
+                errors: accumulator.errors.len(),
+            });
+        }
 
         // Persist to database
         let persisted = self.persist_files(root_id, accumulator.files).await?;
@@ -145,6 +210,18 @@ impl DiskScanner {
         // Update root last_scan_at
         let timestamp = Utc::now().timestamp_millis();
         RootsRepo::update_last_scan(self.store.read_conn().await?.conn(), root_id, timestamp)?;
+
+        if let Some(cb) = &self.progress {
+            cb(ScanProgress {
+                files_scanned: persisted,
+                files_total: Some(persisted),
+                bytes_scanned: accumulator.total_size,
+                percent: 100.0,
+                phase: "completed".to_string(),
+                current_path: None,
+                errors: accumulator.errors.len(),
+            });
+        }
 
         let duration = start.elapsed().unwrap_or_default().as_millis() as u64;
 
@@ -194,28 +271,37 @@ impl DiskScanner {
 
     /// Perform parallel scan using rayon
     fn parallel_scan(
-        &self,
         walker: WalkBuilder,
         root_id: i64,
         root_path: &Path,
+        config: &ScannerConfig,
+        progress: Option<ProgressCallback>,
+        should_stop: Arc<AtomicBool>,
+        is_paused: Arc<AtomicBool>,
     ) -> Result<ScanAccumulator> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let should_stop = self.should_stop.clone();
-        let progress_cb = self.progress.clone();
-        let max_file_size = self.config.max_file_size_mb * 1024 * 1024;
-        let config_excluded_ext = self.config.excluded_extensions.clone();
+        let should_stop_walk = should_stop.clone();
+        let is_paused_walk = is_paused.clone();
+        let progress_cb = progress.clone();
+        let max_file_size = config.max_file_size_mb * 1024 * 1024;
+        let config_excluded_ext = config.excluded_extensions.clone();
 
         // Walk and send entries to channel
         let walker_handle = std::thread::spawn(move || {
             walker.build_parallel().run(|| {
                 let tx = tx.clone();
-                let should_stop = should_stop.clone();
+                let should_stop = should_stop_walk.clone();
+                let is_paused = is_paused_walk.clone();
                 let progress_cb = progress_cb.clone();
                 let config_excluded_ext = config_excluded_ext.clone(); // Clone for inner closure
-                let mut local_count = 0;
+                let mut local_count: usize = 0;
                 let mut local_bytes = 0u64;
 
                 Box::new(move |result| {
+                    while is_paused.load(Ordering::Relaxed) && !should_stop.load(Ordering::Relaxed)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
                     if should_stop.load(Ordering::Relaxed) {
                         return WalkState::Quit;
                     }
@@ -253,12 +339,18 @@ impl DiskScanner {
                                         return WalkState::Quit;
                                     }
 
-                                    // Report progress periodically
-                                    if local_count % 100 == 0 {
+                                    // Report discovery progress periodically
+                                    if local_count == 1 || local_count.is_multiple_of(25) {
                                         if let Some(cb) = &progress_cb {
+                                            let discovery_pct = (1.0
+                                                - 1.0 / (1.0 + local_count as f32 / 100.0))
+                                                * 35.0;
                                             cb(ScanProgress {
                                                 files_scanned: local_count,
+                                                files_total: None,
                                                 bytes_scanned: local_bytes,
+                                                percent: discovery_pct,
+                                                phase: "discovering".to_string(),
                                                 current_path: path.to_str().map(|s| s.to_string()),
                                                 errors: 0,
                                             });
@@ -276,12 +368,48 @@ impl DiskScanner {
             });
         });
 
+        let paths: Vec<PathBuf> = rx.into_iter().collect();
+        walker_handle
+            .join()
+            .map_err(|_| FileMindError::scanner("Walker thread panicked"))?;
+
+        let total_files = paths.len();
+        let processed_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let processed_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let progress_cb = progress;
+
         // Process files in parallel using rayon
-        let accumulator = rx
-            .into_iter()
-            .collect::<Vec<_>>()
+        let accumulator = paths
             .into_par_iter()
-            .map(|path| self.process_file(root_id, root_path, &path))
+            .filter_map(|path| {
+                while is_paused.load(Ordering::Relaxed) && !should_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if should_stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let res = Self::process_file(root_id, root_path, &path);
+                let done = processed_count.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Ok(ref m) = res {
+                    processed_bytes.fetch_add(m.size_bytes, Ordering::Relaxed);
+                }
+                if total_files > 0 && (done == total_files || done == 1 || done.is_multiple_of(10))
+                {
+                    if let Some(cb) = &progress_cb {
+                        let pct = 35.0 + (done as f32 / total_files as f32) * 55.0;
+                        cb(ScanProgress {
+                            files_scanned: done,
+                            files_total: Some(total_files),
+                            bytes_scanned: processed_bytes.load(Ordering::Relaxed),
+                            percent: pct,
+                            phase: "processing".to_string(),
+                            current_path: path.to_str().map(|s| s.to_string()),
+                            errors: 0,
+                        });
+                    }
+                }
+                Some(res)
+            })
             .fold(ScanAccumulator::new, |mut acc, result| {
                 match result {
                     Ok(meta) => acc.add(meta),
@@ -294,15 +422,11 @@ impl DiskScanner {
                 a
             });
 
-        walker_handle
-            .join()
-            .map_err(|_| FileMindError::scanner("Walker thread panicked"))?;
-
         Ok(accumulator)
     }
 
     /// Process a single file
-    fn process_file(&self, root_id: i64, root_path: &Path, abs_path: &Path) -> Result<FileMeta> {
+    fn process_file(root_id: i64, root_path: &Path, abs_path: &Path) -> Result<FileMeta> {
         let meta = fs::metadata(abs_path)?;
 
         // Compute relative path
@@ -352,8 +476,25 @@ impl DiskScanner {
         #[cfg(windows)]
         let (inode_id, device_id) = (None, None);
 
-        // Compute BLAKE3 hash for files under threshold (e.g., 10MB)
-        let blake3_hash = if meta.len() <= 10 * 1024 * 1024 {
+        #[cfg(windows)]
+        let is_cloud_placeholder = {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+            const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+            const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+            let attrs = meta.file_attributes();
+            (attrs
+                & (FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+                != 0
+        };
+        #[cfg(not(windows))]
+        let is_cloud_placeholder = false;
+
+        // Compute BLAKE3 hash for local files under threshold (skip cloud-only placeholders
+        // so OneDrive/cloud folders do not stall downloading files during scan)
+        let blake3_hash = if !is_cloud_placeholder && meta.len() <= 10 * 1024 * 1024 {
             Self::compute_blake3(abs_path).ok()
         } else {
             None
@@ -383,60 +524,61 @@ impl DiskScanner {
         Ok(hasher.finalize().to_hex().to_string())
     }
 
-    /// Persist files to database
+    /// Persist files to database in a single transaction for fast batch ingestion
     async fn persist_files(&self, _root_id: i64, files: Vec<FileMeta>) -> Result<usize> {
-        let mut count = 0;
+        if files.is_empty() {
+            return Ok(0);
+        }
         let store = self.store.clone();
+        store.write_blocking(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut count = 0;
 
-        for meta in files {
-            let file = File {
-                id: 0,
-                root_id: meta.root_id,
-                rel_path: meta.rel_path,
-                abs_path: meta.abs_path,
-                parent_rel_path: meta.parent_rel_path,
-                filename: meta.filename,
-                extension: meta.extension,
-                size_bytes: meta.size_bytes as i64,
-                mtime_ns: meta.mtime_ns,
-                ctime_ns: meta.ctime_ns,
-                inode_id: meta.inode_id,
-                device_id: meta.device_id,
-                blake3_hash: meta.blake3_hash,
-                simhash64: None,
-                minhash_sig: None,
-                text_preview: None,
-                extractive_summary: None,
-                keywords_json: None,
-                doc_vector: None,
-                cluster_id: None,
-                primary_category: None,
-                category_confidence: None,
-                status: FileStatus::Discovered.to_string(),
-                indexed_model: None,
-                last_indexed_at: None,
-                error_msg: None,
-            };
+            for meta in files {
+                let file = File {
+                    id: 0,
+                    root_id: meta.root_id,
+                    rel_path: meta.rel_path,
+                    abs_path: meta.abs_path,
+                    parent_rel_path: meta.parent_rel_path,
+                    filename: meta.filename,
+                    extension: meta.extension,
+                    size_bytes: meta.size_bytes as i64,
+                    mtime_ns: meta.mtime_ns,
+                    ctime_ns: meta.ctime_ns,
+                    inode_id: meta.inode_id,
+                    device_id: meta.device_id,
+                    blake3_hash: meta.blake3_hash,
+                    simhash64: None,
+                    minhash_sig: None,
+                    text_preview: None,
+                    extractive_summary: None,
+                    keywords_json: None,
+                    doc_vector: None,
+                    cluster_id: None,
+                    primary_category: None,
+                    category_confidence: None,
+                    status: FileStatus::Discovered.to_string(),
+                    indexed_model: None,
+                    last_indexed_at: None,
+                    error_msg: None,
+                };
 
-            // Persist file and get its ID, then set checkpoint
-            let file_id = store.write_blocking(move |conn| FilesRepo::upsert(conn, &file))?;
-
-            // Set crash-resume checkpoint: discovered
-            store.write_blocking(move |conn| {
+                let file_id = FilesRepo::upsert(&tx, &file)?;
                 FileIndexStateRepo::set_state(
-                    conn,
+                    &tx,
                     file_id,
                     "discovered",
                     Some("scanner"),
                     0.0,
                     None,
-                )
-            })?;
+                )?;
+                count += 1;
+            }
 
-            count += 1;
-        }
-
-        Ok(count)
+            tx.commit()?;
+            Ok(count)
+        })
     }
 }
 
@@ -658,5 +800,65 @@ mod tests {
 
         assert_eq!(analytics.file_count, 3);
         assert!(analytics.total_size > 0);
+    }
+
+    #[tokio::test]
+    async fn test_scan_root_reports_percentage_0_to_100() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("scan_pct.db");
+        let root_dir = dir.path().join("corpus");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        for i in 0..5 {
+            File::create(root_dir.join(format!("f{}.txt", i)))
+                .unwrap()
+                .write_all(b"hello world")
+                .unwrap();
+        }
+
+        let store = Arc::new(Store::new(&db_path, filemind_core::Config::default()).unwrap());
+        let root = filemind_store::RootsRepo::add(
+            store.read_conn().await.unwrap().conn(),
+            root_dir.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+
+        let percents = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let percents_cb = percents.clone();
+
+        let scanner = DiskScanner::new(store.clone(), ScannerConfig::default()).with_progress(
+            Arc::new(move |p| {
+                percents_cb.lock().unwrap().push(p.percent);
+            }),
+        );
+
+        let res = scanner
+            .scan_root(root.id, root_dir.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.files_discovered, 5);
+        let recorded = percents.lock().unwrap();
+        assert!(!recorded.is_empty());
+        assert!((recorded.last().copied().unwrap() - 100.0).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn test_scan_root_cancel_flag_aborts_cleanly() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("scan_cancel.db");
+        let root_dir = dir.path().join("corpus");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        File::create(root_dir.join("a.txt"))
+            .unwrap()
+            .write_all(b"a")
+            .unwrap();
+
+        let store = Arc::new(Store::new(&db_path, filemind_core::Config::default()).unwrap());
+        let cancel_flag = Arc::new(AtomicBool::new(true));
+        let scanner =
+            DiskScanner::new(store, ScannerConfig::default()).with_cancel_flag(cancel_flag);
+
+        let res = scanner.scan_root(1, root_dir.to_str().unwrap()).await;
+        assert!(res.is_err());
     }
 }

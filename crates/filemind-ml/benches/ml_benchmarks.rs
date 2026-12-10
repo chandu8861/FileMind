@@ -5,7 +5,7 @@ use filemind_extract::{ChunkMetadata, ChunkType, DocumentChunk};
 use filemind_ml::{
     clustering::Clusterer,
     deduplication::Deduplicator,
-    embeddings::{Embedder, EmbeddingModel},
+    embeddings::{EmbeddingModel, MockEmbedder},
     MlPipeline,
 };
 use std::sync::Arc;
@@ -15,8 +15,7 @@ fn bench_embedding_generation(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
     // Create a test embedder (deterministic test mode)
-    let embedder = rt
-        .block_on(async { Embedder::new_test(filemind_core::models::ModelProfile::Lite).unwrap() });
+    let embedder = Arc::new(MockEmbedder::new(filemind_core::models::ModelProfile::Lite));
 
     let mut group = c.benchmark_group("embedding_generation");
 
@@ -140,8 +139,7 @@ fn bench_full_pipeline(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
     let pipeline = rt.block_on(async {
-        let embedder =
-            Arc::new(Embedder::new_test(filemind_core::models::ModelProfile::Lite).unwrap());
+        let embedder = Arc::new(MockEmbedder::new(filemind_core::models::ModelProfile::Lite));
         MlPipeline::new(embedder)
     });
 

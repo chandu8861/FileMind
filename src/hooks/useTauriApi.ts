@@ -25,6 +25,12 @@ import type {
   SemanticLink,
   UserFeedback,
   UserFeedbackResult,
+  ExplorerIntegrationStatus,
+  DeepActionPayload,
+  DirectoryListing,
+  UserFolderEntry,
+  PlaygroundSetupResult,
+  PlaygroundE2EReport,
 } from '../types/tauri';
 
 // Watched Folders
@@ -34,6 +40,18 @@ export async function getWatchedFolders(): Promise<WatchedFolder[]> {
 
 export async function addWatchedFolder(path: string, label?: string): Promise<WatchedFolder> {
   return invoke('add_watched_folder', { path, label });
+}
+
+export async function updateWatchedFolder(
+  id: number,
+  path: string,
+  label?: string
+): Promise<WatchedFolder> {
+  return invoke('update_watched_folder', { id, path, label });
+}
+
+export async function pickFolderDialog(): Promise<string | null> {
+  return invoke('pick_folder_dialog');
 }
 
 export async function removeWatchedFolder(id: number): Promise<void> {
@@ -50,6 +68,16 @@ export async function pauseScan(): Promise<void> {
 
 export async function resumeScan(): Promise<void> {
   return invoke('resume_scan');
+}
+
+export async function getScanStatus(): Promise<{
+  is_scanning: boolean;
+  is_paused: boolean;
+  current_root: number | null;
+  files_scanned: number;
+  bytes_scanned: number;
+}> {
+  return invoke('get_scan_status');
 }
 
 // Search
@@ -70,6 +98,30 @@ export async function getStorageStats(): Promise<StorageStats> {
 // Clusters
 export async function getClusters(): Promise<ClusterInfo[]> {
   return invoke('get_clusters');
+}
+
+export async function getClusterFiles(clusterId: number): Promise<SearchResult[]> {
+  return invoke('get_cluster_files', { clusterId });
+}
+
+export async function clearSmartFoldersData(): Promise<void> {
+  return invoke('clear_smart_folders_data');
+}
+
+export async function deleteClusters(ids: number[]): Promise<number> {
+  return invoke('delete_clusters', { ids });
+}
+
+export async function createSmartFoldersWithParams(
+  folderIds?: number[],
+  minClusterSize?: number,
+  maxClusters?: number
+): Promise<ClusterInfo[]> {
+  return invoke('create_smart_folders_with_params', {
+    folderIds,
+    minClusterSize,
+    maxClusters,
+  });
 }
 
 // Recommendations
@@ -183,4 +235,45 @@ export async function revealInOsExplorer(path: string): Promise<void> {
     },
     false
   );
+}
+
+// Windows Explorer Integration
+export async function getExplorerIntegrationStatus(): Promise<ExplorerIntegrationStatus> {
+  return invoke('get_explorer_integration_status');
+}
+
+export async function setExplorerIntegration(enabled: boolean): Promise<ExplorerIntegrationStatus> {
+  return invoke('set_explorer_integration', { enabled });
+}
+
+export async function consumePendingDeepAction(): Promise<DeepActionPayload | null> {
+  return invoke('consume_pending_deep_action');
+}
+
+export async function listDirectoryContents(path: string): Promise<DirectoryListing> {
+  return invoke('list_directory_contents', { path });
+}
+
+export async function searchFilesystem(
+  query: string,
+  rootPath?: string,
+  limit?: number
+): Promise<SearchResult[]> {
+  return invoke('search_filesystem', { query, rootPath, limit });
+}
+
+export async function listUserFolders(): Promise<UserFolderEntry[]> {
+  return invoke('list_user_folders');
+}
+
+export async function createSamplePlayground(): Promise<PlaygroundSetupResult> {
+  return invoke('create_sample_playground');
+}
+
+export async function runPlaygroundE2ECheck(folderPath: string): Promise<PlaygroundE2EReport> {
+  return invoke('run_playground_e2e_check', { folderPath });
+}
+
+export async function cleanupSamplePlayground(folderPath: string): Promise<void> {
+  return invoke('cleanup_sample_playground', { folderPath });
 }

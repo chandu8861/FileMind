@@ -5,7 +5,7 @@
 
 use filemind_extract::{ChunkMetadata, ChunkType, DocumentChunk};
 use filemind_ml::{
-    embeddings::{Embedder, EmbeddingModel},
+    embeddings::{EmbeddingModel, MockEmbedder},
     MlPipeline,
 };
 use insta::assert_json_snapshot;
@@ -97,8 +97,7 @@ fn snapshot_pipeline_output() {
     let rt = Runtime::new().unwrap();
 
     let pipeline = rt.block_on(async {
-        let embedder =
-            Arc::new(Embedder::new_test(filemind_core::models::ModelProfile::Lite).unwrap());
+        let embedder = Arc::new(MockEmbedder::new(filemind_core::models::ModelProfile::Lite));
         MlPipeline::new(embedder)
     });
 
@@ -137,8 +136,7 @@ fn snapshot_pipeline_output() {
 fn snapshot_embedding_deterministic() {
     let rt = Runtime::new().unwrap();
 
-    let embedder = rt
-        .block_on(async { Embedder::new_test(filemind_core::models::ModelProfile::Lite).unwrap() });
+    let embedder = MockEmbedder::new(filemind_core::models::ModelProfile::Lite);
 
     let texts = vec![
         "Hello, world!",

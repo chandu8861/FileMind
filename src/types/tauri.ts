@@ -13,6 +13,7 @@ export interface WatchedFolder {
 export interface SearchRequest {
   query: string;
   mode?: 'hybrid' | 'semantic' | 'keyword';
+  scope?: 'watched' | 'pc';
   filters?: SearchFilters;
   limit?: number;
   offset?: number;
@@ -97,6 +98,9 @@ export interface ClusterInfo {
   keywords: string[];
   file_count: number;
   is_user_renamed: boolean;
+  virtual_folder_id?: number | null;
+  parent_cluster_id?: number | null;
+  depth: number;
 }
 
 export interface FolderRecommendation {
@@ -288,4 +292,67 @@ export interface TriageAction {
   file_path: string;
   action: string;
   target_folder: string | null;
+}
+
+// ----- Windows Explorer Integration -----
+
+export type DeepActionType = 'search_folder' | 'triage_folder' | 'inspect_file';
+
+export interface DeepActionPayload {
+  action: DeepActionType;
+  path: string;
+}
+
+export interface ExplorerIntegrationStatus {
+  registered: boolean;
+  portable_mode: boolean;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified: number;
+  extension?: string;
+  category?: string;
+  tags: string[];
+  file_id?: number;
+  summary?: string;
+  indexed: boolean;
+}
+
+export interface DirectoryListing {
+  current_path: string;
+  parent_path?: string;
+  entries: DirectoryEntry[];
+}
+
+export interface UserFolderEntry {
+  name: string;
+  path: string;
+  is_drive: boolean;
+  parent_path?: string;
+}
+
+export interface PlaygroundSetupResult {
+  folder_id: number;
+  folder_path: string;
+  files_created: number;
+  files_indexed: number;
+  clusters_created: number;
+}
+
+export interface PlaygroundCheckItem {
+  name: string;
+  passed: boolean;
+  detail: string;
+  duration_ms: number;
+}
+
+export interface PlaygroundE2EReport {
+  folder_path: string;
+  all_passed: boolean;
+  checks: PlaygroundCheckItem[];
+  total_duration_ms: number;
 }

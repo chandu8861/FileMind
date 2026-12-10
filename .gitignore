@@ -11,10 +11,12 @@ test-results
 benchmarks/target
 benchmarks/Cargo.lock
 
-# Build & E2E artifacts
+# Build, worktree & E2E artifacts
 dist/
 dist-e2e/
+src-tauri/assets/assets/
 e2e-run.log
+.kilo/
 
 # Binary model / runtime / DB artifacts (never commit; fetched via scripts)
 *.onnx
@@ -30,6 +32,6 @@ data/runtime/
 *.log
 *.tmp
 *.bak
+*.ico.bak
 .DS_Store
 Thumbs.db
-

@@ -151,6 +151,9 @@ pub struct Cluster {
     pub file_count: i32,
     pub is_user_renamed: i32,
     pub updated_at: i64,
+    pub virtual_folder_id: Option<i64>,
+    pub parent_cluster_id: Option<i64>,
+    pub depth: i32,
 }
 
 /// Tag

@@ -8,15 +8,17 @@
 
 | Category | Commands |
 |----------|----------|
-| **Watched Folders** | `get_watched_folders`, `add_watched_folder`, `remove_watched_folder`, `start_scan`, `pause_scan`, `resume_scan` |
-| **Search** | `search_files` |
+| **Watched Folders** | `get_watched_folders`, `add_watched_folder`, `update_watched_folder`, `remove_watched_folder`, `pick_folder_dialog`, `start_scan`, `pause_scan`, `resume_scan`, `get_scan_status`, `list_user_folders` |
+| **Search & Browse** | `search_files`, `search_filesystem`, `list_directory_contents` |
 | **ML Pipeline** | `get_ml_status`, `init_ml_pipeline`, `embed_text`, `reindex_with_ml` |
-| **Duplicates** | `get_duplicates` |
-| **Storage** | `get_storage_stats` |
-| **Clusters** | `get_clusters` |
-| **Folder Recommendations** | `get_folder_recommendations` |
-| **Actions** | `execute_action_plan`, `rollback_action`, `get_action_history` |
-| **Settings** | `get_settings`, `update_settings` |
+| **Duplicates & Triage** | `get_duplicates`, `get_storage_stats`, `get_messy_folders`, `get_triage_suggestions`, `execute_triage_plan` |
+| **Clusters (Smart Folders)** | `get_clusters`, `get_cluster_files`, `clear_smart_folders_data`, `delete_clusters`, `create_smart_folders_with_params` |
+| **Folder Recommendations & Feedback** | `get_folder_recommendations`, `record_user_feedback` |
+| **Actions & History** | `execute_action_plan`, `rollback_action`, `get_action_history` |
+| **Virtual Folders & A-MEM** | `get_virtual_folders`, `create_virtual_folder`, `create_shortcut`, `update_virtual_folder`, `delete_virtual_folder`, `resolve_shortcut`, `create_semantic_link`, `get_semantic_links_from`, `get_semantic_links_to`, `get_semantic_links_for_file`, `get_semantic_links_by_type`, `delete_semantic_link`, `record_co_access`, `get_top_co_accessed`, `get_co_access_edges`, `get_co_access_edge` |
+| **Explorer Integration** | `get_explorer_integration_status`, `set_explorer_integration`, `consume_pending_deep_action` |
+| **Sample Playground** | `create_sample_playground`, `run_playground_e2e_check`, `cleanup_sample_playground` |
+| **Settings & Diagnostics** | `get_settings`, `update_settings`, `get_index_health`, `get_index_progress`, `get_files_to_resume`, `optimize_database`, `export_diagnostic_bundle` |
 
 ---
 
@@ -90,6 +92,7 @@ interface SearchRequest {
   mode: 'hybrid' | 'semantic' | 'keyword';
   limit?: number;        // default: 50
   offset?: number;       // default: 0
+  scope?: 'indexed' | 'filesystem' | 'both'; // default: 'indexed'
   filters?: SearchFilters;
 }
 
@@ -390,14 +393,16 @@ interface UpdateSettingsRequest {
 
 ---
 
-## 📢 Events (Frontend → Backend)
+## 📢 Events (Backend → Frontend)
 
 | Event | Payload | Description |
 |-------|---------|-------------|
-| `scan_progress` | `{ files_scanned: number, bytes_scanned: number }` | Periodic scan updates |
-| `ml_indexing_progress` | `{ files_processed: number, chunks_created: number, current_file?: string }` | ML indexing updates |
-| `scan_complete` | `{ files_scanned: number, bytes_scanned: number, duration_ms: number }` | Scan finished |
-| `ml_indexing_complete` | `{ files_processed: number, chunks_created: number, duration_ms: number }` | ML indexing finished |
+| `scan_progress` | `{ root_id: number, files_scanned: number, total_files?: number, bytes_scanned: number, phase?: string }` | Periodic scan updates |
+| `scan_paused` | `{ root_id?: number }` | Scan paused by user |
+| `scan_resumed` | `{ root_id?: number }` | Scan resumed by user |
+| `scan_completed` | `{ root_id: number, files_scanned: number, bytes_scanned: number, duration_ms: number }` | Scan finished |
+| `reindex_progress` | `{ files_processed: number, total_files: number, chunks_created: number, current_file?: string }` | ML indexing & clustering updates |
+| `filemind://deep-action` | `{ action: 'search_folder' \| 'triage_folder' \| 'inspect_file', path: string }` | Deep action from Windows Explorer context menu or CLI |
 | `duplicate_found` | `DuplicateGroup` | Real-time duplicate detection |
 | `error` | `{ code: string, message: string }` | Error notifications |
 

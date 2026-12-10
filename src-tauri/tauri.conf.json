@@ -31,6 +31,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "icon": ["icons/icon.ico"],
     "copyright": "Copyright © 2024 FileMind Contributors",
     "category": "Utility",
     "shortDescription": "Intelligent offline file manager with ML-powered search and organization",

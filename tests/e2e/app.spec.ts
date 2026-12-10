@@ -19,7 +19,9 @@ test.describe('FileMind App', () => {
   test('shows Watched Folders view by default', async ({ page }) => {
     await expect(page.locator('text=Watched Folders').first()).toBeVisible();
     await expect(page.locator('text=No watched folders yet').first()).toBeVisible();
-    await expect(page.locator('button:has-text("Add Folder")')).toBeVisible();
+    // New UI has Quick Access section with Watch & Index buttons
+    await expect(page.locator('text=Quick Access').first()).toBeVisible();
+    await expect(page.locator('button:has-text("Watch & Index")').first()).toBeVisible();
   });
 
   test('navigates between views via sidebar', async ({ page }) => {
@@ -41,12 +43,11 @@ test.describe('FileMind App', () => {
     await expect(page.locator('text=ML Pipeline').first()).toBeVisible();
   });
 
-  test('opens Add Folder dialog', async ({ page }) => {
-    await page.click('button:has-text("Add Folder")');
-    await expect(page.locator('text=Add Watched Folder').first()).toBeVisible();
-    await expect(page.locator('input[placeholder*="Documents"]').first()).toBeVisible();
-    await page.click('button:has-text("Cancel")');
-    await expect(page.locator('text=Add Watched Folder').first()).not.toBeVisible();
+  test('shows Add Folder section with directory picker', async ({ page }) => {
+    // Add Folder section is expanded by default
+    await expect(page.locator('text=Add Folder').first()).toBeVisible();
+    await expect(page.locator('button:has-text("Browse & Select Folder")').first()).toBeVisible();
+    await expect(page.locator('text=Opens a visual file browser to navigate and select any folder on your system').first()).toBeVisible();
   });
 
   test('shows search bar with mode selector', async ({ page }) => {

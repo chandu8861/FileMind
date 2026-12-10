@@ -9,7 +9,7 @@ test.describe('Smart Import', () => {
   test('Smart Import view loads', async ({ page }) => {
     await expect(page.locator('text=Smart Import').first()).toBeVisible();
     await expect(page.locator('text=Smart Import Dropzone').first()).toBeVisible();
-    await expect(page.locator('button:has-text("Browse Files")')).toBeVisible();
+    await expect(page.locator('[data-testid="smart-import-dropzone"] button:has-text("Browse Files")')).toBeVisible();
   });
 
   test('File inspector shows when file selected', async ({ page }) => {

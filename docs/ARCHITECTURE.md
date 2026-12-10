@@ -88,18 +88,21 @@ erDiagram
 | Table | Purpose | Key Indexes |
 |-------|---------|-------------|
 | `meta` | Schema version, active model ID, embedding dim | PK: `key` |
-| `roots` | Watched folder roots with volume IDs | UQ: `abs_path`, IX: `enabled` |
-| `files` | File metadata, hashes, vectors, categories | IX: `size_bytes`, `blake3_hash`, `simhash64`, `parent_rel_path`, `extension`, `cluster_id` |
+| `roots` | Watched folder roots with optional labels & volume IDs | UQ: `abs_path`, IX: `enabled` |
+| `files` | File metadata, hashes, indexing tier, vectors, categories | IX: `size_bytes`, `blake3_hash`, `simhash64`, `parent_rel_path`, `extension`, `cluster_id` |
+| `files_fts` | File-level FTS5 full-text search (filename, rel_path, preview, keywords) | Virtual table, triggers on `files` |
 | `chunks` | Document chunks with float32 vectors | FK: `file_id` CASCADE |
-| `chunks_fts` | FTS5 full-text search (porter + unicode61) | Virtual table, content=`chunks` |
+| `chunks_fts` | Chunk-level FTS5 full-text search (porter + unicode61) | Virtual table, content=`chunks` |
 | `chunks_vec` | sqlite-vec quantized vectors (bit[D]/int8[D]) | Virtual table `vec0` |
-| `clusters` | HDBSCAN clusters with centroids & labels | IX: `file_count` |
+| `clusters` | Hierarchical Smart Folder clusters (`parent_cluster_id`, `depth`, `virtual_folder_id`) | IX: `file_count`, `parent_cluster_id` |
 | `tags` + `file_tags` | System + user tags with confidence | PK: `(file_id, tag_id)` |
 | `user_feedback` | Accepted/corrected labels for adaptive classifier | FK: `file_id` |
 | `semantic_links` | A-MEM top-k kNN edges (cosine ≥ 0.72) | PK: `(src_file_id, dst_file_id)` |
 | `co_access_edges` | Temporal co-access/co-modification boost | PK: `(file_a, file_b)` |
-| `virtual_folders` | SFS-style non-destructive smart folders | PK: `id` |
+| `virtual_folders` | SFS-style non-destructive smart folders & Smart Folder containers | PK: `id` |
+| `file_index_state` | Checkpointed per-file scan/ML resume state | PK: `file_id` |
 | `action_log` | Transactional undo/rollback journal | PK: `(tx_id, step_idx)` |
+| `meta` | Schema version (`SCHEMA_VERSION = 7`) and DB metadata | PK: `key` |
 
 ### SQLite Pragmas (on connect)
 ```sql
@@ -124,9 +127,9 @@ sequenceDiagram
     participant Store
     participant Extractor
     participant ML
-    User->>IPC: add_watched_folder(path)
-    IPC->>Scanner: scan_root(path)
-    Scanner->>Store: upsert FileEntry[]
+    User->>IPC: add_watched_folder(path, label?)
+    IPC->>Scanner: scan_root(path) (tiered: FullContent / ApplicationMetadata / LargeOrModelBinary)
+    Scanner->>Store: upsert FileEntry[] + files_fts
     IPC->>Worker: start_background_indexing()
     Worker->>Store: get_all_files()
     Worker->>Extractor: extract(file_path, content)
@@ -177,9 +180,9 @@ flowchart TD
 flowchart TD
     Centroids[Document Centroids] --> PCA[Randomized PCA\n384-d → 15-d]
     PCA --> HDBSCAN[HDBSCAN\nadaptive min_cluster_size]
-    HDBSCAN --> CTFIDF[c-TF-IDF + KeyBERT]
-    CTFIDF --> Labels[Human-readable Labels]
-    Labels --> Outliers{Outlier\ncosine ≥ 0.62?}
+    HDBSCAN --> CTFIDF[c-TF-IDF + KeyBERT\nSemantic Labels]
+    CTFIDF --> Container[Per-Root Smart Folder\nVirtual Container]
+    Container --> Outliers{Outlier\ncosine ≥ 0.62?}
     Outliers -->|Yes| Reassign[Reassign to Nearest]
     Outliers -->|No| Unsorted[Unsorted Bucket]
 ```
@@ -208,10 +211,11 @@ flowchart TD
 │                    TAURI SANDBOX                            │
 │  ┌─────────────────────────────────────────────────────┐   │
 │  │  Rust Backend (Full FS Access via allowlist)        │   │
-│  │  - Registered roots only                            │   │
-│  │  - Symlink/reparse-point refusal                    │   │
+│  │  - Registered roots & live PC filesystem search     │   │
+│  │  - Symlink/reparse-point & cloud placeholder skip   │   │
 │  │  - Hardlink inode check                             │   │
 │  │  - OS Trash for deletions                           │   │
+│  │  - HKCU-only Windows Explorer integration           │   │
 │  └─────────────────────────────────────────────────────┘   │
 │                              │                              │
 │  ┌─────────────────────────────────────────────────────┐   │
