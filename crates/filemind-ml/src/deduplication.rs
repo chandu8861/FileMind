@@ -15,7 +15,6 @@ use filemind_core::{
 use filemind_extract::DocumentChunk;
 use std::collections::HashMap;
 use std::fs;
-use std::os::windows::fs::MetadataExt;
 
 /// Deduplication information for a chunk
 #[derive(Debug, Clone, Default)]
@@ -77,6 +76,7 @@ impl Deduplicator {
     fn are_hardlinks(path1: &str, path2: &str) -> bool {
         #[cfg(windows)]
         {
+            use std::os::windows::fs::MetadataExt;
             // Use file attributes and creation time as fallback since file_index/volume_serial_number are unstable
             let meta1 = fs::metadata(path1).ok();
             let meta2 = fs::metadata(path2).ok();

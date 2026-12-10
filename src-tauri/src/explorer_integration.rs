@@ -4,6 +4,7 @@
 //! under `HKEY_CURRENT_USER\Software\Classes`. No Admin privileges required,
 //! fully reversible, and portable-safe (keys travel with user profile).
 
+#[cfg(windows)]
 use std::path::Path;
 
 #[cfg(windows)]
@@ -197,7 +198,7 @@ pub fn parse_deep_action(_args: &[String]) -> Option<DeepActionPayload> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
