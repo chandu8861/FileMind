@@ -6,12 +6,11 @@
 
 ## 1. Installation & Setup
 
-### Option A: Run from Source (Windows / macOS / Linux)
+### Option A: Run from Source (Windows)
 1. **Install Prerequisites**:
    - **Rust** 1.90+ (`rustup install stable`)
    - **Node.js** 20+
    - **Windows**: Visual Studio 2022 (C++ Desktop workload) + WebView2 Runtime (pre-installed on Windows 10/11)
-   - **Linux**: `libwebkit2gtk-4.1-dev`, `libssl-dev`, `pkg-config`
 2. **Clone & Install Dependencies**:
    ```powershell
    git clone https://github.com/filemind/filemind
@@ -24,7 +23,6 @@
    .\scripts\fetch_models.ps1
    .\scripts\fetch_onnxruntime.ps1
    ```
-   *(On Linux/macOS, run `./scripts/fetch_models.sh` and `./scripts/fetch_onnxruntime.sh`.)*
 4. **Launch FileMind**:
    ```powershell
    npx tauri dev       # Development mode (hot reload)

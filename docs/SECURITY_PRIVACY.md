@@ -39,7 +39,7 @@
 | Logs | `./data/filemind.log` | ✅ Relative to binary |
 
 ### Model Verification
-- **Lite model** (`minishlab/potion-base-4M` safetensors, 14.42 MB) & **Standard model** (`Xenova/bge-small-en-v1.5` INT8 ONNX, 32.20 MB) downloaded via `scripts/fetch_models.ps1` (or `scripts/fetch_models.sh`), plus `onnxruntime.dll` via `scripts/fetch_onnxruntime.ps1`
+- **Lite model** (`minishlab/potion-base-4M` safetensors, 14.42 MB) & **Standard model** (`Xenova/bge-small-en-v1.5` INT8 ONNX, 32.20 MB) downloaded via `scripts/fetch_models.ps1`, plus `onnxruntime.dll` via `scripts/fetch_onnxruntime.ps1`
 - **SHA-256 verified** on every load (`crates/filemind-ml/src/models/mod.rs` & `data/models/manifest.json`)
 - **Pro model** (`nomic-embed-text-v1.5`, optional) — User-initiated download, SHA-256 verified
 
@@ -110,9 +110,7 @@ fn resolve_collision(dest: &Path) -> PathBuf {
 use trash::delete;
 delete(&path)?;  // Never std::fs::remove_file()
 ```
-- Windows: `IFileOperation::MoveToRecycleBin`
-- macOS: `NSFileManager::trashItemAtURL`
-- Linux: `gio trash` (FreeDesktop Trash spec)
+- Windows: `IFileOperation::MoveToRecycleBin` (Recycle Bin)
 
 ### Rollback Integrity
 ```rust
@@ -177,7 +175,7 @@ fn sanitize_fts5(query: &str) -> String {
 ### Opt-In Network Features (Explicit User Action Required)
 | Feature | Trigger | Network Call |
 |---------|---------|--------------|
-| Model & runtime download | `scripts/fetch_models.ps1` / `scripts/fetch_onnxruntime.ps1` (or `.sh`) | Hugging Face Hub / GitHub Releases (HTTPS) |
+| Model & runtime download | `scripts/fetch_models.ps1` / `scripts/fetch_onnxruntime.ps1` | Hugging Face Hub / GitHub Releases (HTTPS) |
 | Pro model download | Settings → Model Profile → Pro | Hugging Face Hub (HTTPS) |
 | Abstractive summarization | User clicks "Deep Summarize" | Local Ollama endpoint (user-configured) |
 
@@ -222,7 +220,7 @@ pub fn verify_model_integrity(path: &Path) -> Result<()> {
 ### If Compromise Suspected
 1. **Isolate** — Disconnect from network (already air-gapped)
 2. **Verify** — `cargo build --release` from clean source
-3. **Check models** — Re-run `scripts/fetch_default_model.sh` (verifies SHA-256)
+3. **Check models** — Re-run `.\scripts\fetch_models.ps1` (verifies SHA-256)
 4. **Audit DB** — `sqlite3 filemind.db "PRAGMA integrity_check;"`
 5. **Rotate** — Delete `config.toml`, re-initialize
 

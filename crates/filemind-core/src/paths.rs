@@ -166,6 +166,7 @@ fn find_mount_point(path: &Path) -> Result<PathBuf> {
 /// Find mount point by device ID (Unix only)
 #[cfg(not(windows))]
 fn find_mount_point_by_device(device_id: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
     // Parse device ID from "dev:801" format
     let dev_str = device_id.strip_prefix("dev:").unwrap_or(device_id);
     let target_dev = u64::from_str_radix(dev_str, 16)

@@ -1,6 +1,6 @@
 # FileMind
 
-> A 100% offline, portable, ML-powered desktop file manager for Windows, macOS, and Linux.
+> A 100% offline, portable, ML-powered desktop file manager for Windows.
 
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)](https://www.rust-lang.org)
@@ -27,10 +27,7 @@
 ### Prerequisites
 - **Rust** 1.90+ (`rustup install stable`)
 - **Node.js** 20+ (`nvm install 20`)
-- **System dependencies**:
-  - Windows: Visual Studio 2022 (C++ build tools) + WebView2 Runtime
-  - Linux: `libwebkit2gtk-4.1-dev`, `libssl-dev`, `pkg-config`
-  - macOS: Xcode Command Line Tools
+- **System dependencies (Windows)**: Visual Studio 2022 (C++ build tools) + WebView2 Runtime (pre-installed on Windows 10/11)
 
 ### Development Setup
 
@@ -45,7 +42,6 @@ npm install
 # 3. Download offline embedding models & ONNX Runtime (Windows PowerShell)
 .\scripts\fetch_models.ps1
 .\scripts\fetch_onnxruntime.ps1
-# (On Linux/macOS: ./scripts/fetch_models.sh && ./scripts/fetch_onnxruntime.sh)
 
 # 4. Run in development mode (hot reload)
 npx tauri dev
